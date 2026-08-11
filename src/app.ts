@@ -28,6 +28,7 @@ import { ensureDemoData } from "./startup/ensure-demo-data";
 import { ensureVehicleBatteryDefaults } from "./services/vehicle-battery-service";
 import { notFoundHandler, errorHandler } from "./middleware/error-handler";
 import { IMAGE_PUBLIC_ROOT, IMAGE_UPLOAD_ROOT } from "./utils/image-paths";
+import { isAllowedOrigin } from "./utils/origins";
 import { buildMongoUri } from "./utils/mongo-uri";
 import { config } from "./config";
 import { logger } from "./logger";
@@ -69,19 +70,11 @@ initChargingProgressWebSocketServer(server, sessionMiddleware);
 
 app.use((req: Request, res: Response, next: NextFunction) => {
   const origin = req.headers.origin;
-  const allowedOrigins = [
-    ...config.corsOrigins,
-    "http://localhost:3000",
-    "http://localhost:5173",
-    "http://127.0.0.1:3000",
-    "http://127.0.0.1:5173",
-  ]
-    .map((value) => value.trim())
-    .filter(Boolean);
 
   // Only set CORS headers when the origin is explicitly allowlisted (fail closed,
-  // regardless of NODE_ENV). Localhost dev origins are included in allowedOrigins above.
-  if (origin && allowedOrigins.includes(origin)) {
+  // regardless of NODE_ENV). The allowlist lives in utils/origins so the WebSocket
+  // upgrade handler — which no Express middleware ever sees — shares it exactly.
+  if (isAllowedOrigin(origin)) {
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Access-Control-Allow-Credentials", "true");
     res.setHeader("Vary", "Origin");
@@ -100,7 +93,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   }
 
   if (req.method === "OPTIONS") {
-    if (origin && allowedOrigins.includes(origin)) {
+    if (isAllowedOrigin(origin)) {
       return res.sendStatus(204);
     }
     // Origin not allowed - reject preflight

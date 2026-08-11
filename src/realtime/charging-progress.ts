@@ -13,6 +13,7 @@ import {
   updateVehicleBatteryPercentage,
 } from "../services/charging-ticket-service";
 import { recordChargingHistory } from "../services/charging-history-service";
+import { isAllowedOrigin } from "../utils/origins";
 
 type SubscriberKey = string;
 
@@ -337,6 +338,22 @@ export const initChargingProgressWebSocketServer = (
 
   server.on("upgrade", (request, socket, head) => {
     if (!request.url?.startsWith("/ws/charging-progress")) {
+      socket.destroy();
+      return;
+    }
+
+    // This handler is attached to the raw http.Server, so NONE of the Express
+    // stack runs for it — not the CORS allowlist in app.ts, not the rate limiter.
+    // Browsers do not apply CORS to a WebSocket handshake either: a cross-origin
+    // `new WebSocket(...)` is sent with cookies and its frames are delivered to
+    // the calling page. Without this check any site could open an authenticated
+    // socket in a logged-in victim's browser and read their live location and
+    // vehicle telemetry — and drive the completion path below (CWE-1385).
+    //
+    // Checked before the session middleware so an unauthorized origin never costs
+    // a session-store round-trip.
+    if (!isAllowedOrigin(request.headers.origin)) {
+      socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
       socket.destroy();
       return;
     }
