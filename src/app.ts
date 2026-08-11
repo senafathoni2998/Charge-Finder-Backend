@@ -10,11 +10,14 @@ import bodyParser from "body-parser";
 import http from "http";
 import mongoose from "mongoose";
 
-import { connectRedis } from "./session/redis";
+import redisClient, { connectRedis } from "./session/redis";
 import sessionMiddleware from "./session/session";
 import { authMiddleware } from "./middleware/authMiddleware";
 import { rateLimitMiddleware } from "./middleware/rateLimit";
-import { initChargingProgressWebSocketServer } from "./realtime/charging-progress";
+import {
+  closeChargingProgressSockets,
+  initChargingProgressWebSocketServer,
+} from "./realtime/charging-progress";
 import {
   getStationById,
   getStationAvailability,
@@ -27,6 +30,7 @@ import { ensureStationsSeeded } from "./startup/ensure-stations";
 import { ensureDemoData } from "./startup/ensure-demo-data";
 import { ensureVehicleBatteryDefaults } from "./services/vehicle-battery-service";
 import { reconcileChargingTickets } from "./startup/reconcile-charging";
+import { createShutdownHandler } from "./startup/shutdown";
 import { notFoundHandler, errorHandler } from "./middleware/error-handler";
 import { IMAGE_PUBLIC_ROOT, IMAGE_UPLOAD_ROOT } from "./utils/image-paths";
 import { isAllowedOrigin } from "./utils/origins";
@@ -46,6 +50,11 @@ const server = http.createServer(app);
 
 // How often to re-scan for charging sessions that lost their timer.
 const RECONCILE_INTERVAL_MS = 5 * 60 * 1000;
+
+// Flipped by the shutdown handler so /ready starts failing while in-flight
+// requests are still being served — the load balancer needs to stop routing here
+// BEFORE the listener closes, not after.
+let isDraining = false;
 
 app.use(bodyParser.json({ limit: "100kb" }));
 
@@ -107,9 +116,27 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
-// Lightweight liveness probe (no auth, no DB) for load balancers / container healthchecks.
+// Liveness: is the process up at all? Deliberately does NOT check dependencies —
+// a Redis blip should not get the container killed and restarted.
 app.get("/health", (_req: Request, res: Response) => {
   res.status(200).json({ status: "ok" });
+});
+
+// Readiness: should this instance receive traffic right now? /health answered 200
+// from the moment Express was up — before Mongo or Redis connected, and while
+// draining — so a load balancer could not tell booting from healthy from going
+// away.
+app.get("/ready", (_req: Request, res: Response) => {
+  const mongoReady = mongoose.connection.readyState === 1;
+  const redisReady = redisClient.isOpen;
+  const ready = mongoReady && redisReady && !isDraining;
+
+  res.status(ready ? 200 : 503).json({
+    status: ready ? "ready" : "not-ready",
+    draining: isDraining,
+    mongo: mongoReady,
+    redis: redisReady,
+  });
 });
 
 app.use("/api", rateLimitMiddleware);
@@ -173,6 +200,22 @@ mongoose
       server.listen(config.port, () => {
         logger.info(`Server is running on port ${config.port}`);
       });
+
+      const shutdown = createShutdownHandler({
+        server,
+        closeSockets: closeChargingProgressSockets,
+        disconnectMongo: () => mongoose.disconnect(),
+        disconnectRedis: () =>
+          redisClient.isOpen ? redisClient.quit() : Promise.resolve(),
+        exit: (code) => process.exit(code),
+        onDraining: () => {
+          isDraining = true;
+          clearInterval(reconcileTimer);
+        },
+      });
+
+      process.on("SIGTERM", () => void shutdown("SIGTERM"));
+      process.on("SIGINT", () => void shutdown("SIGINT"));
     });
   })
   .catch((err: Error) => {

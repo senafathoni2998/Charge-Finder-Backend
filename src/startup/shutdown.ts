@@ -1,0 +1,75 @@
+import { logger } from "../logger";
+
+/**
+ * Graceful shutdown.
+ *
+ * Nothing handled SIGTERM before this, so every deploy killed the process
+ * mid-transaction, mid-WebSocket and mid-progress-tick — which is one of the ways
+ * a charging session ends up stranded IN_PROGRESS with its connector port still
+ * reserved (see startup/reconcile-charging.ts for the recovery side).
+ *
+ * Order matters: mark draining first so the readiness probe starts failing and the
+ * load balancer stops routing new requests here, and only then stop listening.
+ */
+
+// How long to let in-flight work finish before giving up. A single hung keep-alive
+// connection must not be able to hold a deploy open indefinitely.
+export const SHUTDOWN_GRACE_MS = 15_000;
+
+export type ShutdownDeps = {
+  server: { close: (cb?: (err?: Error) => void) => void };
+  closeSockets: (code: number) => void;
+  disconnectMongo: () => Promise<unknown>;
+  disconnectRedis: () => Promise<unknown>;
+  exit: (code: number) => void;
+  onDraining: () => void;
+};
+
+// 1012 Service Restart — tells the client this is a deploy rather than a fault, so
+// the frontend can reconnect quietly instead of surfacing an error.
+const WS_SERVICE_RESTART = 1012;
+
+export const createShutdownHandler = (deps: ShutdownDeps) => {
+  let started = false;
+
+  return async (signal: string): Promise<void> => {
+    if (started) return;
+    started = true;
+
+    logger.info({ signal }, "Shutting down");
+
+    const forceExit = setTimeout(() => {
+      logger.warn(
+        { signal, graceMs: SHUTDOWN_GRACE_MS },
+        "Shutdown grace period expired — forcing exit",
+      );
+      deps.exit(1);
+    }, SHUTDOWN_GRACE_MS);
+    forceExit.unref?.();
+
+    // Before closing anything: readiness must start failing while we can still
+    // serve the requests already in flight.
+    deps.onDraining();
+
+    await new Promise<void>((resolve) => {
+      deps.server.close((err) => {
+        if (err) logger.error({ err }, "HTTP server close failed");
+        resolve();
+      });
+    });
+
+    try {
+      deps.closeSockets(WS_SERVICE_RESTART);
+    } catch (err) {
+      logger.error({ err }, "WebSocket close failed");
+    }
+
+    // Settled, not all-or-nothing: a store that refuses to disconnect must not
+    // keep the process alive past the grace period.
+    await Promise.allSettled([deps.disconnectMongo(), deps.disconnectRedis()]);
+
+    clearTimeout(forceExit);
+    logger.info({ signal }, "Shutdown complete");
+    deps.exit(0);
+  };
+};

@@ -371,11 +371,34 @@ const parseSessionUser = (request: IncomingMessage) => {
     .session?.user;
 };
 
+// Lets graceful shutdown reach the open sockets. Without this the deploy simply
+// severs them, and the client cannot tell a restart from a network fault.
+let activeWss: WebSocketServer | null = null;
+
+export const closeChargingProgressSockets = (code: number) => {
+  for (const set of subscribers.values()) {
+    for (const ws of set) {
+      try {
+        ws.close(code, "Server restarting");
+      } catch {
+        // Already gone — nothing to do.
+      }
+    }
+  }
+  subscribers.clear();
+  for (const ticketId of [...chargingTimers.keys()]) {
+    clearChargingProgressTimer(ticketId);
+  }
+  activeWss?.close();
+  activeWss = null;
+};
+
 export const initChargingProgressWebSocketServer = (
   server: HttpServer,
   sessionMiddleware: RequestHandler
 ) => {
   const wss = new WebSocketServer({ noServer: true });
+  activeWss = wss;
 
   server.on("upgrade", (request, socket, head) => {
     if (!request.url?.startsWith("/ws/charging-progress")) {
