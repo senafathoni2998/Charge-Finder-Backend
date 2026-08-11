@@ -6,15 +6,23 @@ const mockIncr = jest.fn();
 const mockPExpire = jest.fn();
 const mockPTtl = jest.fn();
 
-jest.mock("../../session/redis", () => ({
-  __esModule: true,
-  default: {
+// The limiter runs on its own Redis connection so a slow station-cache write
+// cannot sit in front of a login attempt.
+jest.mock("../../session/redis", () => {
+  const client = {
     isOpen: true,
     incr: (...args: any[]) => mockIncr(...args),
     pExpire: (...args: any[]) => mockPExpire(...args),
     pTtl: (...args: any[]) => mockPTtl(...args),
-  },
-}));
+  };
+  return {
+    __esModule: true,
+    default: client,
+    sessionClient: client,
+    cacheClient: client,
+    limiterClient: client,
+  };
+});
 
 jest.mock("../../logger", () => ({
   logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
@@ -22,7 +30,7 @@ jest.mock("../../logger", () => ({
 const { logger } = require("../../logger");
 
 // Access the mocked module to toggle isOpen
-const getRedisClient = () => require("../../session/redis").default;
+const getRedisClient = () => require("../../session/redis").limiterClient;
 
 // Use 'any' for mock types to avoid TypeScript strict type checking on test mocks  
 type MockRequest = {
@@ -30,6 +38,7 @@ type MockRequest = {
   baseUrl?: string;
   path?: string;
   ip?: string;
+  body?: Record<string, unknown>;
   headers: Record<string, string | string[] | undefined>;
   user?: any;
   session?: any;
@@ -89,6 +98,9 @@ describe("rateLimit middleware", () => {
       expect(mockIncr).not.toHaveBeenCalled();
     });
 
+    // Default (browsing) limiter stays permissive when Redis is gone: refusing to
+    // serve the station map because a cache is down would be a worse outage than
+    // the one being prevented.
     it("skips rate limiting when redis is not open", async () => {
       redisClient.isOpen = false;
       const middleware = createRateLimitMiddleware();
@@ -100,6 +112,92 @@ describe("rateLimit middleware", () => {
 
       expect(next).toHaveBeenCalled();
       expect(mockIncr).not.toHaveBeenCalled();
+    });
+
+    // ...but a fail-open limiter on login means brute-force protection vanishes
+    // exactly when the system is least healthy, and Redis being down is also when
+    // an attacker is most likely probing. Auth routes therefore fail CLOSED.
+    it("rejects with 503 when redis is down and the limiter is fail-closed", async () => {
+      redisClient.isOpen = false;
+      const middleware = createRateLimitMiddleware({ failClosed: true });
+      const req = buildReq();
+      const res = buildRes();
+      const next = jest.fn();
+
+      await middleware(req as any, res as any, next);
+
+      expect(res.status).toHaveBeenCalledWith(503);
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it("rejects when a fail-closed limiter cannot reach redis mid-request", async () => {
+      mockIncr.mockRejectedValue(new Error("connection reset"));
+      const middleware = createRateLimitMiddleware({ failClosed: true });
+      const req = buildReq();
+      const res = buildRes();
+      const next = jest.fn();
+
+      await middleware(req as any, res as any, next);
+
+      expect(res.status).toHaveBeenCalledWith(503);
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it("still passes through on a redis error when not fail-closed", async () => {
+      mockIncr.mockRejectedValue(new Error("connection reset"));
+      const middleware = createRateLimitMiddleware();
+      const req = buildReq();
+      const res = buildRes();
+      const next = jest.fn();
+
+      await middleware(req as any, res as any, next);
+
+      expect(next).toHaveBeenCalled();
+    });
+
+    // Keying login on IP alone lets an attacker spread guesses for one account
+    // across many addresses without ever tripping a bucket.
+    it("keys on the submitted identity as well as the client when asked", async () => {
+      mockIncr.mockResolvedValue(1);
+      mockPExpire.mockResolvedValue(true);
+
+      const middleware = createRateLimitMiddleware({
+        identityFrom: (req: any) => req.body?.email,
+      });
+      const res = buildRes();
+
+      await middleware(
+        buildReq({ ip: "1.1.1.1", body: { email: "victim@example.com" } }) as any,
+        res as any,
+        jest.fn()
+      );
+      await middleware(
+        buildReq({ ip: "2.2.2.2", body: { email: "victim@example.com" } }) as any,
+        res as any,
+        jest.fn()
+      );
+
+      const keys = mockIncr.mock.calls.map((call) => call[0]);
+      expect(keys[0]).toContain("victim@example.com".toLowerCase());
+      // Same account from two addresses must share a bucket.
+      expect(keys[0]).toBe(keys[1]);
+    });
+
+    it("falls back to the client key when no identity is present", async () => {
+      mockIncr.mockResolvedValue(1);
+      mockPExpire.mockResolvedValue(true);
+
+      const middleware = createRateLimitMiddleware({
+        identityFrom: (req: any) => req.body?.email,
+      });
+
+      await middleware(
+        buildReq({ ip: "1.1.1.1", body: {} }) as any,
+        buildRes() as any,
+        jest.fn()
+      );
+
+      expect(mockIncr).toHaveBeenCalledWith(expect.stringContaining("ip:1.1.1.1"));
     });
 
     it("increments counter and sets headers on first request", async () => {
@@ -364,8 +462,8 @@ describe("rateLimit middleware", () => {
       await middleware(req as any, res as any, next);
 
       expect(logger.warn).toHaveBeenCalledWith(
-        expect.objectContaining({ err: expect.any(Error) }),
-        "Rate limiter skipped due to error"
+        expect.objectContaining({ err: expect.any(Error), failClosed: false }),
+        "Rate limiter error"
       );
       expect(next).toHaveBeenCalled();
     });

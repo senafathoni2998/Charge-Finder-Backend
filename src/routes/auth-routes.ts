@@ -10,14 +10,31 @@ const router = express.Router();
 
 const authControllers = require("../controllers/auth-controllers");
 
+// Auth limiters fail CLOSED. Everywhere else a Redis outage degrades to
+// "unlimited but working"; here that would mean brute-force protection vanishing
+// at exactly the moment the system is least healthy.
 const signupRateLimit = createRateLimitMiddleware({
   windowMs: config.rateLimit.signupWindowMs,
   max: config.rateLimit.signupMax,
   keyPrefix: "signup",
+  failClosed: true,
+});
+
+// Login was covered only by the global /api limiter, which keys on IP. That lets
+// one account be attacked from many addresses without any bucket filling, so this
+// one keys on the submitted email instead: the account is the thing being
+// protected, not the address doing the guessing.
+const loginRateLimit = createRateLimitMiddleware({
+  windowMs: config.rateLimit.signupWindowMs,
+  max: config.rateLimit.signupMax,
+  keyPrefix: "login",
+  failClosed: true,
+  identityFrom: (req) => (req.body as { email?: string } | undefined)?.email,
 });
 
 router.post(
   "/login",
+  loginRateLimit,
   [
     check("email").normalizeEmail().isEmail(),
     check("password").isLength({ min: 6 }),

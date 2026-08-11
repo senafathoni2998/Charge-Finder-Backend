@@ -1,6 +1,6 @@
 import type { Request, Response, NextFunction } from "express";
 
-import redisClient from "../session/redis";
+import { limiterClient } from "../session/redis";
 import { config } from "../config";
 import { logger } from "../logger";
 
@@ -11,6 +11,22 @@ type RateLimitOptions = {
   windowMs?: number;
   max?: number;
   keyPrefix?: string;
+  /**
+   * Reject with 503 instead of passing through when Redis is unreachable.
+   *
+   * The default is permissive on purpose: refusing to serve the station map
+   * because a cache is down is a worse outage than the one being prevented. But
+   * on auth routes a fail-open limiter means brute-force protection disappears
+   * exactly when the system is least healthy — and Redis being down is also when
+   * an attacker is most likely probing.
+   */
+  failClosed?: boolean;
+  /**
+   * Extra identity to fold into the bucket key, e.g. the submitted login email.
+   * Keying login on IP alone lets one account be attacked from many addresses
+   * without any single bucket ever filling.
+   */
+  identityFrom?: (req: Request) => unknown;
 };
 
 const resolveClientKey = (req: Request) => {
@@ -61,24 +77,34 @@ export const createRateLimitMiddleware = (options: RateLimitOptions = {}) => {
   );
   const limitMax = resolveLimitValue(options.max, RATE_LIMIT_MAX);
   const keyPrefix = options.keyPrefix ? `rate:${options.keyPrefix}` : "rate";
+  const failClosed = options.failClosed === true;
+
+  const unavailable = (res: Response) =>
+    res
+      .status(503)
+      .json({ message: "Service temporarily unavailable, please try again." });
 
   return async (req: Request, res: Response, next: NextFunction) => {
     if (req.method === "OPTIONS") {
       return next();
     }
 
-    if (!redisClient.isOpen) {
-      return next();
+    if (!limiterClient.isOpen) {
+      return failClosed ? unavailable(res) : next();
     }
 
-    const clientKey = resolveClientKey(req);
+    const identity = options.identityFrom?.(req);
+    const identityKey =
+      typeof identity === "string" && identity.trim()
+        ? `id:${identity.trim().toLowerCase()}`
+        : resolveClientKey(req);
     const routeKey = resolveRouteKey(req);
-    const redisKey = `${keyPrefix}:${clientKey}:${routeKey}`;
+    const redisKey = `${keyPrefix}:${identityKey}:${routeKey}`;
 
     try {
-      const currentCount = await redisClient.incr(redisKey);
+      const currentCount = await limiterClient.incr(redisKey);
       if (currentCount === 1) {
-        await redisClient.pExpire(redisKey, limitWindowMs);
+        await limiterClient.pExpire(redisKey, limitWindowMs);
       }
 
       const remaining = Math.max(0, limitMax - currentCount);
@@ -86,7 +112,7 @@ export const createRateLimitMiddleware = (options: RateLimitOptions = {}) => {
       res.setHeader("X-RateLimit-Remaining", remaining.toString());
 
       if (currentCount > limitMax) {
-        const ttlMs = await redisClient.pTtl(redisKey);
+        const ttlMs = await limiterClient.pTtl(redisKey);
         const ttlMsValue = typeof ttlMs === "number" ? ttlMs : null;
         if (ttlMsValue && ttlMsValue > 0) {
           res.setHeader(
@@ -104,7 +130,10 @@ export const createRateLimitMiddleware = (options: RateLimitOptions = {}) => {
           .json({ message: "Too many requests, please slow down." });
       }
     } catch (error) {
-      logger.warn({ err: error }, "Rate limiter skipped due to error");
+      logger.warn({ err: error, failClosed }, "Rate limiter error");
+      if (failClosed) {
+        return unavailable(res);
+      }
     }
 
     return next();

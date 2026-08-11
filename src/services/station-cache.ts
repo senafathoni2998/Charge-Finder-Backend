@@ -1,4 +1,4 @@
-import redisClient from "../session/redis";
+import { cacheClient } from "../session/redis";
 
 /**
  * Lightweight Redis cache for station reads. All operations no-op gracefully when
@@ -12,12 +12,12 @@ const STATION_BY_ID_PREFIX = "station:byid:";
 const STATION_GEO_PREFIX = "station:geo:";
 const DEFAULT_TTL_SECONDS = 30;
 
-const isReady = () => redisClient.isOpen;
+const isReady = () => cacheClient.isOpen;
 
 export const getCachedJson = async <T>(key: string): Promise<T | null> => {
   if (!isReady()) return null;
   try {
-    const raw = await redisClient.get(key);
+    const raw = await cacheClient.get(key);
     return raw ? (JSON.parse(raw) as T) : null;
   } catch {
     return null;
@@ -31,7 +31,7 @@ export const setCachedJson = async (
 ): Promise<void> => {
   if (!isReady()) return;
   try {
-    await redisClient.set(key, JSON.stringify(value), { EX: ttlSeconds });
+    await cacheClient.set(key, JSON.stringify(value), { EX: ttlSeconds });
   } catch {
     // ignore cache write failures
   }
@@ -54,7 +54,7 @@ export const stationGeoKey = (
 export const invalidateStation = async (id: string): Promise<void> => {
   if (!isReady() || !id) return;
   try {
-    await redisClient.del(stationByIdKey(id));
+    await cacheClient.del(stationByIdKey(id));
     // Geo-query caches expire via their short TTL (flushing by pattern is avoided
     // to keep invalidation O(1) on the hot admin path).
   } catch {

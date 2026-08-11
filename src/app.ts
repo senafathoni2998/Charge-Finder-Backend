@@ -10,7 +10,7 @@ import bodyParser from "body-parser";
 import http from "http";
 import mongoose from "mongoose";
 
-import redisClient, { connectRedis } from "./session/redis";
+import { connectRedis, disconnectRedis, redisReady } from "./session/redis";
 import sessionMiddleware from "./session/session";
 import { authMiddleware } from "./middleware/authMiddleware";
 import { rateLimitMiddleware } from "./middleware/rateLimit";
@@ -128,14 +128,14 @@ app.get("/health", (_req: Request, res: Response) => {
 // away.
 app.get("/ready", (_req: Request, res: Response) => {
   const mongoReady = mongoose.connection.readyState === 1;
-  const redisReady = redisClient.isOpen;
-  const ready = mongoReady && redisReady && !isDraining;
+  const redisUp = redisReady();
+  const ready = mongoReady && redisUp && !isDraining;
 
   res.status(ready ? 200 : 503).json({
     status: ready ? "ready" : "not-ready",
     draining: isDraining,
     mongo: mongoReady,
-    redis: redisReady,
+    redis: redisUp,
   });
 });
 
@@ -205,8 +205,7 @@ mongoose
         server,
         closeSockets: closeChargingProgressSockets,
         disconnectMongo: () => mongoose.disconnect(),
-        disconnectRedis: () =>
-          redisClient.isOpen ? redisClient.quit() : Promise.resolve(),
+        disconnectRedis: () => disconnectRedis(),
         exit: (code) => process.exit(code),
         onDraining: () => {
           isDraining = true;
