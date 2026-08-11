@@ -40,10 +40,18 @@ const completeCharging = async (
 
   let ticket;
   try {
+    // Scoped to IN_PROGRESS deliberately. request-ticket creates a ticket for
+    // free, with chargingStatus NOT_STARTED and no port reserved; without this
+    // filter that ticket could be driven straight to COMPLETED, writing a
+    // ChargingHistory row with outcome COMPLETED. That row is exactly what
+    // hasCompletedChargingAtStation reads to allow a station review, so the gap
+    // was a review-eligibility bypass — a rating-manipulation vector for a
+    // session that never charged, never paid and never happened.
     ticket = await ChargingTicket.findOne({
       station: stationId,
       user: sessionUserId,
       status: { $in: ["REQUESTED", "PAID"] },
+      chargingStatus: "IN_PROGRESS",
     }).sort({ createdAt: -1 });
   } catch (err) {
     return next(
@@ -52,7 +60,7 @@ const completeCharging = async (
   }
 
   if (!ticket) {
-    return next(new HttpError("Active ticket not found.", 404));
+    return next(new HttpError("Active charging session not found.", 404));
   }
 
   const completedAt = new Date();

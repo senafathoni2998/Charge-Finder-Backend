@@ -47,10 +47,15 @@ const cancelCharging = async (
 
   let ticket;
   try {
+    // Same IN_PROGRESS scoping as complete-charging. Cancelling writes outcome
+    // CANCELLED, which the review gate does not match, so this is not the review
+    // bypass — but without the filter a merely-requested ticket is still deleted
+    // and a CANCELLED history row fabricated for a session that never ran.
     ticket = await ChargingTicket.findOne({
       station: stationId,
       user: sessionUserId,
       status: { $in: ["REQUESTED", "PAID"] },
+      chargingStatus: "IN_PROGRESS",
     }).sort({ createdAt: -1 });
   } catch (err) {
     return next(
@@ -59,7 +64,7 @@ const cancelCharging = async (
   }
 
   if (!ticket) {
-    return next(new HttpError("Active ticket not found.", 404));
+    return next(new HttpError("Active charging session not found.", 404));
   }
 
   const chargingDurationMs = await resolveChargingDurationMsForTicket(ticket);

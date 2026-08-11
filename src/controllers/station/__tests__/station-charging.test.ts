@@ -411,4 +411,47 @@ describe("station-charging controllers", () => {
     });
     expect(next).not.toHaveBeenCalled();
   });
+
+  // A ticket is created by request-ticket with chargingStatus NOT_STARTED, for
+  // free and without reserving a port. Without a chargingStatus filter here, that
+  // ticket can be driven straight to COMPLETED — which writes a ChargingHistory
+  // row with outcome COMPLETED, and that row is exactly the credential
+  // hasCompletedChargingAtStation checks to allow a station review. The result is
+  // rating manipulation with no charging, no payment and no visit.
+  it("refuses to complete a session that never started", async () => {
+    ChargingTicketMock.findOne.mockReturnValue(buildSortQuery(null));
+
+    const req = { body: { stationId: "station-1" }, user: { id: "user-1" } };
+    const res = buildRes();
+    const next = jest.fn();
+
+    await completeCharging(req as any, res as any, next);
+
+    expect(ChargingTicketMock.findOne).toHaveBeenCalledWith(
+      expect.objectContaining({ chargingStatus: "IN_PROGRESS" })
+    );
+    expect(finalizeChargingTicketMock).not.toHaveBeenCalled();
+    expect(res.status).not.toHaveBeenCalled();
+    expect((next.mock.calls[0][0] as HttpError).code).toBe(404);
+  });
+
+  // cancelCharging writes outcome CANCELLED, which the review gate does not
+  // match — so this is not the review bypass. It is still wrong: it fabricates
+  // history rows and deletes a merely-requested ticket.
+  it("refuses to cancel a session that never started", async () => {
+    ChargingTicketMock.findOne.mockReturnValue(buildSortQuery(null));
+
+    const req = { body: { stationId: "station-1" }, user: { id: "user-1" } };
+    const res = buildRes();
+    const next = jest.fn();
+
+    await cancelCharging(req as any, res as any, next);
+
+    expect(ChargingTicketMock.findOne).toHaveBeenCalledWith(
+      expect.objectContaining({ chargingStatus: "IN_PROGRESS" })
+    );
+    expect(finalizeChargingTicketMock).not.toHaveBeenCalled();
+    expect(res.status).not.toHaveBeenCalled();
+    expect((next.mock.calls[0][0] as HttpError).code).toBe(404);
+  });
 });
