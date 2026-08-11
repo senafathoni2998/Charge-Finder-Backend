@@ -19,17 +19,33 @@ const resolveClientKey = (req: Request) => {
     return `user:${userId}`;
   }
 
-  const forwarded = req.headers["x-forwarded-for"];
-  const ip =
-    typeof forwarded === "string" ? forwarded.split(",")[0].trim() : req.ip;
-
-  return `ip:${ip || "unknown"}`;
+  // req.ip, not the raw header. Express already derives req.ip from the proxy
+  // chain according to `trust proxy` (set in app.ts). Reading X-Forwarded-For
+  // directly took its LEFTMOST entry — and since proxies APPEND to the right,
+  // that entry is entirely caller-supplied. A single header therefore minted a
+  // fresh counter per request, which defeated exactly the two limiters that
+  // matter: login brute-force and signup flooding, neither of which carries a
+  // session and so neither of which gets the `user:` key above.
+  return `ip:${req.ip || "unknown"}`;
 };
 
+// Mongo ObjectIds appear as path segments on most resource routes. Left concrete,
+// each id became its own bucket, so walking ids sidestepped the limit on any
+// per-resource endpoint.
+const OBJECT_ID_SEGMENT = /^[0-9a-f]{24}$/i;
+const NUMERIC_SEGMENT = /^\d+$/;
+
+const normalizeSegment = (segment: string) =>
+  OBJECT_ID_SEGMENT.test(segment) || NUMERIC_SEGMENT.test(segment)
+    ? ":id"
+    : segment.toLowerCase();
+
 const resolveRouteKey = (req: Request) => {
-  const basePath = req.baseUrl ?? "";
-  const path = req.path ?? "";
-  return `${req.method}:${basePath}${path}`;
+  const raw = `${req.baseUrl ?? ""}${req.path ?? ""}`;
+  const normalized =
+    raw.split("/").map(normalizeSegment).join("/").replace(/\/+$/, "") || "/";
+
+  return `${req.method.toUpperCase()}:${normalized}`;
 };
 
 const resolveLimitValue = (value: number | undefined, fallback: number) => {

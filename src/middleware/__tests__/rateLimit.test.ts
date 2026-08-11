@@ -228,12 +228,18 @@ describe("rateLimit middleware", () => {
       );
     });
 
-    it("uses x-forwarded-for header when available", async () => {
+    // This test previously asserted the opposite — that the key followed the
+    // leftmost x-forwarded-for entry. That entry is fully caller-controlled
+    // (proxies APPEND to the right), so it let anyone mint a fresh counter per
+    // request and made the login and signup limiters unenforceable. Express
+    // already derives req.ip correctly from the `trust proxy` setting.
+    it("ignores a spoofed x-forwarded-for and keys on req.ip", async () => {
       mockIncr.mockResolvedValue(1);
       mockPExpire.mockResolvedValue(true);
 
       const middleware = createRateLimitMiddleware();
       const req = buildReq({
+        ip: "203.0.113.7",
         headers: { "x-forwarded-for": "10.0.0.1, 192.168.1.1" },
       });
       const res = buildRes();
@@ -242,8 +248,73 @@ describe("rateLimit middleware", () => {
       await middleware(req as any, res as any, next);
 
       expect(mockIncr).toHaveBeenCalledWith(
-        expect.stringContaining("ip:10.0.0.1")
+        expect.stringContaining("ip:203.0.113.7")
       );
+      expect(mockIncr).not.toHaveBeenCalledWith(
+        expect.stringContaining("10.0.0.1")
+      );
+    });
+
+    it("gives a spoofing caller the same bucket on every request", async () => {
+      mockIncr.mockResolvedValue(1);
+      mockPExpire.mockResolvedValue(true);
+
+      const middleware = createRateLimitMiddleware();
+      const res = buildRes();
+
+      for (const spoofed of ["10.0.0.1", "10.0.0.2", "10.0.0.3"]) {
+        await middleware(
+          buildReq({
+            ip: "203.0.113.7",
+            headers: { "x-forwarded-for": spoofed },
+          }) as any,
+          res as any,
+          jest.fn()
+        );
+      }
+
+      const keys = new Set(mockIncr.mock.calls.map((call) => call[0]));
+      expect(keys.size).toBe(1);
+    });
+
+    it("collapses id-bearing paths onto one bucket", async () => {
+      mockIncr.mockResolvedValue(1);
+      mockPExpire.mockResolvedValue(true);
+
+      const middleware = createRateLimitMiddleware();
+      const res = buildRes();
+
+      // Two different station ids are the same endpoint. Keying on the concrete
+      // URL gave each id its own counter, so walking ids sidestepped the limit.
+      for (const id of ["507f1f77bcf86cd799439011", "507f191e810c19729de860ea"]) {
+        await middleware(
+          buildReq({ path: `/stations/${id}/reviews` }) as any,
+          res as any,
+          jest.fn()
+        );
+      }
+
+      const keys = new Set(mockIncr.mock.calls.map((call) => call[0]));
+      expect(keys.size).toBe(1);
+    });
+
+    it("does not let casing or a trailing slash split the bucket", async () => {
+      mockIncr.mockResolvedValue(1);
+      mockPExpire.mockResolvedValue(true);
+
+      const middleware = createRateLimitMiddleware();
+      const res = buildRes();
+
+      for (const path of ["/Stations", "/stations", "/stations/"]) {
+        await middleware(
+          buildReq({ path }) as any,
+          res as any,
+          jest.fn()
+        );
+      }
+
+      const keys = new Set(mockIncr.mock.calls.map((call) => call[0]));
+      expect(keys.size).toBe(1);
     });
 
     it("includes route information in the redis key", async () => {
