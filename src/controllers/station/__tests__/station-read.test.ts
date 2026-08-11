@@ -243,6 +243,48 @@ describe("station-read controllers", () => {
     expect(next).not.toHaveBeenCalled();
   });
 
+  // GET /api/stations is public and unauthenticated. `limit` reached both the
+  // $geoNear $limit and the Redis cache key, and Redis has no maxmemory and no
+  // eviction policy — so a few hundred requests varying `limit` could fill it,
+  // at which point session writes fail and every user is logged out. The rate
+  // limiter fails open when Redis is unreachable, so it does not stop this.
+  it("clamps an oversized limit before the geo query and the cache key", async () => {
+    StationMock.aggregate.mockResolvedValue([]);
+
+    const req = { query: { lat: "1", lng: "2", limit: "5000000" } };
+    await getStations(req as any, buildRes() as any, jest.fn());
+
+    const pipeline = StationMock.aggregate.mock.calls[0][0];
+    const limitStage = pipeline.find(
+      (stage: Record<string, unknown>) => "$limit" in stage
+    );
+    expect(limitStage.$limit).toBe(300);
+  });
+
+  it("clamps an oversized radius so the cache key space stays bounded", async () => {
+    StationMock.aggregate.mockResolvedValue([]);
+
+    const req = { query: { lat: "1", lng: "2", radiusKm: "99999999" } };
+    await getStations(req as any, buildRes() as any, jest.fn());
+
+    const pipeline = StationMock.aggregate.mock.calls[0][0];
+    // 500 km is already far past any usable EV search radius.
+    expect(pipeline[0].$geoNear.maxDistance).toBe(500_000);
+  });
+
+  it("still honours a sane explicit limit", async () => {
+    StationMock.aggregate.mockResolvedValue([]);
+
+    const req = { query: { lat: "1", lng: "2", limit: "25" } };
+    await getStations(req as any, buildRes() as any, jest.fn());
+
+    const pipeline = StationMock.aggregate.mock.calls[0][0];
+    const limitStage = pipeline.find(
+      (stage: Record<string, unknown>) => "$limit" in stage
+    );
+    expect(limitStage.$limit).toBe(25);
+  });
+
   it("rejects invalid station ids", async () => {
     isValidMock.mockReturnValue(false);
     const req = { params: { stationId: "not-valid" } };

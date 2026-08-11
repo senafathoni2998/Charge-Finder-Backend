@@ -120,6 +120,9 @@ type StationPayload = Record<string, unknown> & {
 
 // Upper bounds on how many stations a single response may return.
 const DEFAULT_NEARBY_LIMIT = 300;
+// Far past any usable EV search radius; exists to bound the geo-cache key space,
+// not to express a product rule.
+const MAX_NEARBY_RADIUS_KM = 500;
 const DEFAULT_LIST_LIMIT = 500;
 
 // HTTP caching directives for the public station read endpoints. These let the
@@ -257,14 +260,25 @@ const getStations = async (
   if (hasLocation) {
     // DB-side proximity query using the 2dsphere index: only nearby stations are
     // read and sorted by distance in the database — never the whole collection.
-    const maxResults =
-      limit !== null ? Math.floor(limit) : DEFAULT_NEARBY_LIMIT;
+    // DEFAULT_NEARBY_LIMIT is a ceiling, not just a default. This endpoint is
+    // public and unauthenticated, and `limit` flows into both the $geoNear $limit
+    // and the Redis cache key — the same Redis that holds every session, with no
+    // maxmemory and no eviction policy configured. Unclamped, a few hundred
+    // requests varying `limit` fill it, session writes then fail, and every user
+    // is logged out; the rate limiter fails open when Redis is gone, so it does
+    // not stop this. Clamping here bounds both the query cost and the key space.
+    const maxResults = Math.min(
+      limit !== null ? Math.floor(limit) : DEFAULT_NEARBY_LIMIT,
+      DEFAULT_NEARBY_LIMIT,
+    );
+    const boundedRadiusKm =
+      radiusKm !== null ? Math.min(radiusKm, MAX_NEARBY_RADIUS_KM) : null;
     // The cached value is the raw geo result (no per-user data). The user-specific
     // isChargingHere flag is applied by shapeAggregatedStation after the cache read.
     const cacheKey = stationGeoKey(
       userLat as number,
       userLng as number,
-      radiusKm,
+      boundedRadiusKm,
       maxResults,
     );
     let nearbyDocs = await getCachedJson<Record<string, unknown>[]>(cacheKey);
@@ -279,7 +293,9 @@ const getStations = async (
               },
               distanceField: "distanceMeters",
               spherical: true,
-              ...(radiusKm !== null ? { maxDistance: radiusKm * 1000 } : {}),
+              ...(boundedRadiusKm !== null
+                ? { maxDistance: boundedRadiusKm * 1000 }
+                : {}),
             },
           },
           { $limit: maxResults },
