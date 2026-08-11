@@ -3,6 +3,7 @@ import { check } from "express-validator";
 import { adminMiddleware } from "../middleware/authMiddleware";
 import { fileUpload } from "../middleware/fileUpload";
 import { normalizeStationBody } from "../middleware/normalizeStationBody";
+import { MAX_TICKET_KWH, MIN_TICKET_KWH } from "../services/payment/pricing";
 
 const router = express.Router();
 
@@ -32,7 +33,9 @@ router.post(
     check("photos.*.gradient").optional().not().isEmpty(),
     check("pricing").not().isEmpty(),
     check("pricing.currency").not().isEmpty(),
-    check("pricing.perKwh").not().isEmpty(),
+    // perKwh is the required, always-charged rate and is now the basis of a real
+    // server-side quote, so it gets at least the guard the optional tiers already had.
+    check("pricing.perKwh").isFloat({ min: 0 }).toFloat(),
     check("pricing.fastPerKwh").optional().isFloat({ min: 0 }).toFloat(),
     check("pricing.ultraFastPerKwh").optional().isFloat({ min: 0 }).toFloat(),
     check("amenities").optional().isArray(),
@@ -66,7 +69,7 @@ router.patch(
     check("photos.*.gradient").optional().not().isEmpty(),
     check("pricing").optional().not().isEmpty(),
     check("pricing.currency").optional().not().isEmpty(),
-    check("pricing.perKwh").optional().not().isEmpty(),
+    check("pricing.perKwh").optional().isFloat({ min: 0 }).toFloat(),
     check("pricing.fastPerKwh").optional().isFloat({ min: 0 }).toFloat(),
     check("pricing.ultraFastPerKwh").optional().isFloat({ min: 0 }).toFloat(),
     check("amenities").optional().isArray(),
@@ -129,6 +132,18 @@ router.get(
   "/:stationId/active-ticket",
   [check("stationId").not().isEmpty()],
   stationControllers.getActiveTicketForStation
+);
+
+// The authoritative price of a ticket. The client displays this; it never computes
+// or supplies an amount of its own.
+router.get(
+  "/:stationId/quote",
+  [
+    check("stationId").not().isEmpty(),
+    check("ticketKwh").isFloat({ min: MIN_TICKET_KWH, max: MAX_TICKET_KWH }),
+    check("chargingSpeed").optional().isIn(["NORMAL", "FAST", "ULTRA_FAST"]),
+  ],
+  stationControllers.getTicketQuote
 );
 
 // --- Station reviews & ratings ---

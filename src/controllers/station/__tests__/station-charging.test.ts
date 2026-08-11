@@ -320,6 +320,28 @@ describe("station-charging controllers", () => {
     expect(next).not.toHaveBeenCalled();
   });
 
+  it("only matches an already-started session when updating progress", async () => {
+    ChargingTicketMock.findOne.mockReturnValue(buildSortQuery(null));
+
+    const req = {
+      body: { stationId: "station-1" },
+      user: { id: "user-1" },
+    };
+    const res = buildRes();
+    const next = jest.fn();
+
+    await updateChargingProgress(req as any, res as any, next);
+
+    // Scoping to IN_PROGRESS is what stops a bare PATCH from starting a session
+    // behind start-charging's port reservation and connector validation.
+    expect(ChargingTicketMock.findOne).toHaveBeenCalledWith(
+      expect.objectContaining({ chargingStatus: "IN_PROGRESS" })
+    );
+    expect(res.status).not.toHaveBeenCalled();
+    const error = next.mock.calls[0][0] as HttpError;
+    expect(error.code).toBe(404);
+  });
+
   it("cancels an active charging session", async () => {
     const ticketDoc = {
       id: "ticket-4",

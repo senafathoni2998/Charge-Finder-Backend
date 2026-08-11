@@ -22,6 +22,7 @@ jest.mock("../../controllers/station-controllers", () => ({
   completeCharging: jest.fn(),
   cancelCharging: jest.fn(),
   getActiveTicketForStation: jest.fn(),
+  getTicketQuote: jest.fn(),
   deleteStation: jest.fn(),
   getStations: jest.fn(),
   createOrUpdateStationReview: jest.fn(),
@@ -81,6 +82,11 @@ describe("station-routes", () => {
     it("has GET /:stationId/active-ticket route", () => {
       const routes = getRoutes();
       expect(routes).toContainEqual({ path: "/:stationId/active-ticket", methods: ["get"] });
+    });
+
+    it("has GET /:stationId/quote route", () => {
+      const routes = getRoutes();
+      expect(routes).toContainEqual({ path: "/:stationId/quote", methods: ["get"] });
     });
 
     it("has DELETE /delete-station route", () => {
@@ -258,9 +264,9 @@ describe("station-routes", () => {
   });
 
   describe("total route count", () => {
-    it("has exactly 14 routes", () => {
+    it("has exactly 15 routes", () => {
       const routeCount = stationRoutes.stack.filter((layer: any) => layer.route).length;
-      expect(routeCount).toBe(14);
+      expect(routeCount).toBe(15);
     });
   });
 

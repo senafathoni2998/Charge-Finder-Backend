@@ -5,6 +5,7 @@ export {
 } from "./station/station-admin";
 export {
   requestChargingTicket,
+  getTicketQuote,
   getActiveTicketForStation,
   startCharging,
   updateChargingProgress,
