@@ -55,6 +55,7 @@ const envSchema = z.object({
   // Feature flags / misc
   DISABLE_SIGNUP: z.string().optional(),
   ENABLE_DEMO_DATA: z.string().optional(),
+  RUN_MIGRATIONS: z.string().optional(),
   BATTERY_CAPACITY_DEFAULT: z.string().optional(),
 });
 
@@ -104,6 +105,12 @@ export const config = {
   },
 
   disableSignup: asBool(env.DISABLE_SIGNUP),
+  // Seeding is a migration, not a boot step. It ran on every start, on every
+  // replica, blocking listen — and outside development there is nothing to seed
+  // after the first run. Defaults on in dev, off in production.
+  runMigrations: env.RUN_MIGRATIONS
+    ? asBool(env.RUN_MIGRATIONS)
+    : env.NODE_ENV !== "production",
   enableDemoData: asBool(env.ENABLE_DEMO_DATA),
   batteryCapacityDefault: env.BATTERY_CAPACITY_DEFAULT,
 };

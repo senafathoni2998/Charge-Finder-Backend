@@ -176,13 +176,21 @@ mongoose
   .then(() => {
     connectRedis().then(async () => {
       logger.info("Connected to MongoDB");
-      await ensureAdminUser();
-      await ensureStationsSeeded();
-      await ensureDemoData();
-      try {
-        await ensureVehicleBatteryDefaults();
-      } catch (err) {
-        logger.error({ err }, "Failed to init vehicle batteries");
+
+      // Seeding is a migration, not part of booting. It previously ran on every
+      // start of every replica and blocked listen; outside development there is
+      // nothing to seed after the first run.
+      if (config.runMigrations) {
+        await ensureAdminUser();
+        await ensureStationsSeeded();
+        await ensureDemoData();
+        try {
+          await ensureVehicleBatteryDefaults();
+        } catch (err) {
+          logger.error({ err }, "Failed to init vehicle batteries");
+        }
+      } else {
+        logger.info("Skipping seeders (RUN_MIGRATIONS is off)");
       }
 
       // Recover charging sessions whose progress timer died with the previous

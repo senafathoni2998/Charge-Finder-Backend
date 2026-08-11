@@ -118,6 +118,12 @@ const stationSchema = new Schema({
   location: { type: pointSchema, index: "2dsphere", default: undefined },
 });
 
+// The seed pipeline dedupes on (name, address) in application code, which is a
+// read-then-write: two instances booting together both see an empty collection and
+// both insert the full catalogue. This makes the database the arbiter instead, so
+// the loser of that race gets E11000 rather than a duplicated station list.
+stationSchema.index({ name: 1, address: 1 }, { unique: true });
+
 // The GeoJSON `location` is populated wherever stations are written:
 //   - admin create/update controllers (station-admin.ts) via toGeoPoint(lat, lng)
 //   - the seed pipeline (ensure-stations.ts)

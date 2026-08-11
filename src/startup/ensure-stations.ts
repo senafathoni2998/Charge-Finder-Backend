@@ -8,6 +8,16 @@ function stationKey(station: Pick<StationSeed, "name" | "address">) {
   return `${station.name}|${station.address}`;
 }
 
+const isDuplicateKeyError = (err: unknown): boolean => {
+  const code = (err as { code?: number; writeErrors?: { code?: number }[] })?.code;
+  if (code === 11000) return true;
+  const writeErrors = (err as { writeErrors?: { err?: { code?: number } }[] })
+    ?.writeErrors;
+  return Array.isArray(writeErrors)
+    ? writeErrors.every((e) => e?.err?.code === 11000)
+    : false;
+};
+
 export async function ensureStationsSeeded() {
   try {
     const existingStations = await StationModel.find(
@@ -38,6 +48,13 @@ export async function ensureStationsSeeded() {
     await StationModel.insertMany(stationsToInsert, { ordered: false });
     logger.info(`Seeded ${stationsToInsert.length} stations`);
   } catch (err) {
+    // E11000 here means another instance won the race and inserted the same
+    // stations first — the unique {name, address} index doing exactly its job.
+    // Logging that as a failure would make every concurrent deploy look broken.
+    if (isDuplicateKeyError(err)) {
+      logger.info("Stations already seeded by another instance");
+      return;
+    }
     logger.error({ err }, "Failed to seed stations");
   }
 }

@@ -123,6 +123,26 @@ describe("startup/ensure-stations", () => {
     consoleSpy.mockRestore();
   });
 
+  // insertMany is ordered:false and the collection now carries a unique index on
+  // {name, address}, so two instances booting together race into E11000 rather
+  // than duplicating the catalogue. That is the index doing its job — logging it
+  // as a failure would make every concurrent deploy look broken.
+  it("treats a duplicate-key race as success, not failure", async () => {
+    const StationModel = require("../../models/station").default;
+    StationModel.find.mockReturnValue({ lean: jest.fn().mockResolvedValue([]) });
+    const duplicateKeyError = Object.assign(new Error("E11000 duplicate key"), {
+      code: 11000,
+    });
+    StationModel.insertMany.mockRejectedValue(duplicateKeyError);
+
+    await ensureStationsSeeded();
+
+    expect(logger.error).not.toHaveBeenCalled();
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.stringContaining("already seeded")
+    );
+  });
+
   it("handles insertMany errors gracefully", async () => {
     StationModel.find.mockReturnValue({
       lean: jest.fn().mockResolvedValue([]),
