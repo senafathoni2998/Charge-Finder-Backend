@@ -46,5 +46,8 @@ const chargingTicketSchema = new Schema(
 chargingTicketSchema.index({ user: 1, status: 1, chargingStatus: 1 });
 chargingTicketSchema.index({ user: 1, station: 1, chargingStatus: 1 });
 chargingTicketSchema.index({ station: 1 });
+// Boot-time and periodic reconciliation of sessions whose in-process timer was
+// lost to a restart. Without this the sweep is a collection scan on every tick.
+chargingTicketSchema.index({ chargingStatus: 1, startedAt: 1 });
 
 export default model("ChargingTicket", chargingTicketSchema);

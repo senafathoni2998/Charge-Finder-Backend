@@ -26,6 +26,7 @@ import { ensureAdminUser } from "./startup/ensure-admin";
 import { ensureStationsSeeded } from "./startup/ensure-stations";
 import { ensureDemoData } from "./startup/ensure-demo-data";
 import { ensureVehicleBatteryDefaults } from "./services/vehicle-battery-service";
+import { reconcileChargingTickets } from "./startup/reconcile-charging";
 import { notFoundHandler, errorHandler } from "./middleware/error-handler";
 import { IMAGE_PUBLIC_ROOT, IMAGE_UPLOAD_ROOT } from "./utils/image-paths";
 import { isAllowedOrigin } from "./utils/origins";
@@ -42,6 +43,9 @@ const tripRoutes = require("./routes/trip-routes");
 
 const app = express();
 const server = http.createServer(app);
+
+// How often to re-scan for charging sessions that lost their timer.
+const RECONCILE_INTERVAL_MS = 5 * 60 * 1000;
 
 app.use(bodyParser.json({ limit: "100kb" }));
 
@@ -153,6 +157,19 @@ mongoose
       } catch (err) {
         logger.error({ err }, "Failed to init vehicle batteries");
       }
+
+      // Recover charging sessions whose progress timer died with the previous
+      // process. Until this ran, a restart left every in-flight session
+      // IN_PROGRESS forever with its connector port still reserved.
+      await reconcileChargingTickets();
+      // ...and again on a schedule, so a session stranded *during* uptime (a
+      // failed tick, a lost timer) is also released rather than waiting for the
+      // next deploy.
+      const reconcileTimer = setInterval(() => {
+        void reconcileChargingTickets();
+      }, RECONCILE_INTERVAL_MS);
+      reconcileTimer.unref?.();
+
       server.listen(config.port, () => {
         logger.info(`Server is running on port ${config.port}`);
       });
