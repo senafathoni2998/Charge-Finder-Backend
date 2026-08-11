@@ -208,6 +208,52 @@ describe("charging-progress", () => {
       }).not.toThrow();
     });
 
+    // The dedupe guard `chargingTimers.has(ticketId)` runs synchronously, but the
+    // map is only written after `await buildChargingTicketPayload(...)` yields the
+    // event loop. Two concurrent calls both pass the guard and both setInterval;
+    // the second `set` overwrites the first id, orphaning a timer that no longer
+    // has a map entry and so can never be cleared. It then writes to Mongo every
+    // 5s forever. Four call sites reach this on the happy path — start-charging,
+    // the WS connection handler, active-ticket and update-progress — so a user
+    // opening a station page as their session starts is enough to trigger it.
+    it("creates exactly one interval when two callers race", async () => {
+      const mockTicket = {
+        _id: { toString: () => "ticket-race" },
+        user: "user-123",
+        station: "station-456",
+        vehicle: "vehicle-789",
+        startedAt: new Date(),
+        chargingStatus: "IN_PROGRESS",
+      };
+
+      let releasePayload!: (value: unknown) => void;
+      chargingService.buildChargingTicketPayload.mockReturnValue(
+        new Promise((resolve) => {
+          releasePayload = resolve;
+        })
+      );
+      chargingService.resolveChargingDurationMsFromSnapshot.mockReturnValue(3_600_000);
+      chargingService.calculateChargingProgressPercent.mockReturnValue(10);
+      ChargingTicket.updateOne.mockResolvedValue({ matchedCount: 1 });
+
+      const setIntervalSpy = jest.spyOn(global, "setInterval");
+
+      // Both calls happen before the payload promise settles — the exact window
+      // the guard fails to cover.
+      ensureChargingProgressTimer(mockTicket);
+      ensureChargingProgressTimer(mockTicket);
+
+      releasePayload({ id: "ticket-race", progressPercent: 0 });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+
+      setIntervalSpy.mockRestore();
+      clearChargingProgressTimer("ticket-race");
+    });
+
     it("creates timer for valid IN_PROGRESS ticket", async () => {
       const mockTicket = {
         _id: { toString: () => "ticket-new" },

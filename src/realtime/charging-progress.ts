@@ -18,7 +18,12 @@ import { isAllowedOrigin } from "../utils/origins";
 type SubscriberKey = string;
 
 const subscribers = new Map<SubscriberKey, Set<WebSocket>>();
-const chargingTimers = new Map<string, NodeJS.Timeout>();
+
+// `null` means the slot is CLAIMED but the interval does not exist yet: the claim
+// is taken synchronously in ensureChargingProgressTimer, while the interval can
+// only be created after an await. Presence of the key — not its value — is what
+// makes the dedupe guard correct across that gap.
+const chargingTimers = new Map<string, NodeJS.Timeout | null>();
 
 const CHARGING_PROGRESS_TICK_MS = 5000;
 
@@ -164,12 +169,16 @@ const updateTicketProgressSnapshot = <T extends Record<string, unknown>>(
 };
 
 export const clearChargingProgressTimer = (ticketId: string) => {
-  const intervalId = chargingTimers.get(ticketId);
-  if (!intervalId) {
+  // Keyed on presence, not truthiness: a claimed-but-not-yet-created slot holds
+  // null, and deleting it is what tells the pending starter to stand down.
+  if (!chargingTimers.has(ticketId)) {
     return;
   }
 
-  clearInterval(intervalId);
+  const intervalId = chargingTimers.get(ticketId);
+  if (intervalId) {
+    clearInterval(intervalId);
+  }
   chargingTimers.delete(ticketId);
 };
 
@@ -193,6 +202,14 @@ export const ensureChargingProgressTimer = (ticket: any) => {
     return;
   }
 
+  // Claim the slot NOW, synchronously, before the first await below. Checking
+  // `has` and writing the map on opposite sides of an await let two concurrent
+  // callers both pass the guard and both create an interval — and since the
+  // second `set` overwrote the first id, the first interval became unreachable
+  // and could never be cleared, writing to Mongo every 5s for the life of the
+  // process. Four call sites hit this on the happy path.
+  chargingTimers.set(ticketId, null);
+
   void (async () => {
     const startedAt = new Date(ticket.startedAt);
     const initialSnapshot = await buildChargingTicketPayload(ticket, {
@@ -201,6 +218,17 @@ export const ensureChargingProgressTimer = (ticket: any) => {
     });
 
     if (!initialSnapshot) {
+      // Release the claim, or this ticket could never get a timer again.
+      if (chargingTimers.get(ticketId) === null) {
+        chargingTimers.delete(ticketId);
+      }
+      return;
+    }
+
+    // The session may have been completed or cancelled while we awaited, which
+    // deletes the claim. Creating the interval now would resurrect a finished
+    // session's timer.
+    if (!chargingTimers.has(ticketId)) {
       return;
     }
 
@@ -209,6 +237,19 @@ export const ensureChargingProgressTimer = (ticket: any) => {
       resolveChargingDurationMsFromSnapshot(ticketSnapshot);
 
     const key = buildChargingProgressKey(userId, stationId);
+
+    // Captured so a tick can always stop ITSELF, even if the map entry has since
+    // been deleted by someone else. Routing self-cancellation through the map
+    // (as clearChargingProgressTimer does) is how a timer ends up unable to stop.
+    let intervalId: NodeJS.Timeout | null = null;
+    const stopSelf = () => {
+      if (intervalId) {
+        clearInterval(intervalId);
+      }
+      if (chargingTimers.get(ticketId) === intervalId) {
+        chargingTimers.delete(ticketId);
+      }
+    };
 
     const tick = async () => {
       const progressPercent = calculateChargingProgressPercent(
@@ -255,7 +296,7 @@ export const ensureChargingProgressTimer = (ticket: any) => {
             ticket: null,
             completedTicket,
           });
-          clearChargingProgressTimer(ticketId);
+          stopSelf();
           return;
         } catch (err) {
           return;
@@ -284,7 +325,7 @@ export const ensureChargingProgressTimer = (ticket: any) => {
         );
 
         if (result.matchedCount === 0) {
-          clearChargingProgressTimer(ticketId);
+          stopSelf();
           return;
         }
       } catch (err) {
@@ -313,7 +354,7 @@ export const ensureChargingProgressTimer = (ticket: any) => {
       await broadcastTargetReachedIfCrossed(ticketId, key, ticketSnapshot);
     };
 
-    const intervalId = setInterval(tick, CHARGING_PROGRESS_TICK_MS);
+    intervalId = setInterval(tick, CHARGING_PROGRESS_TICK_MS);
     chargingTimers.set(ticketId, intervalId);
     void tick();
   })();
