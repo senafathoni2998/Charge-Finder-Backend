@@ -39,7 +39,10 @@ router.post(
     check("pricing.fastPerKwh").optional().isFloat({ min: 0 }).toFloat(),
     check("pricing.ultraFastPerKwh").optional().isFloat({ min: 0 }).toFloat(),
     check("amenities").optional().isArray(),
-    check("notes").optional().isString(),
+    // `values: "null"` so an explicit null counts as absent. Bare .optional()
+    // skips only undefined, which made a client sending notes:null fail
+    // .isString() with an error attributed to no field.
+    check("notes").optional({ values: "null" }).isString(),
   ],
   stationControllers.addStation
 );
@@ -73,7 +76,10 @@ router.patch(
     check("pricing.fastPerKwh").optional().isFloat({ min: 0 }).toFloat(),
     check("pricing.ultraFastPerKwh").optional().isFloat({ min: 0 }).toFloat(),
     check("amenities").optional().isArray(),
-    check("notes").optional().isString(),
+    // `values: "null"` so an explicit null counts as absent. Bare .optional()
+    // skips only undefined, which made a client sending notes:null fail
+    // .isString() with an error attributed to no field.
+    check("notes").optional({ values: "null" }).isString(),
     check("removeFeaturedImage").optional().isBoolean(),
   ],
   stationControllers.updateStation
