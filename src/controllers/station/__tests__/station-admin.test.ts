@@ -166,6 +166,60 @@ describe("station-admin controllers", () => {
       expect(next).not.toHaveBeenCalled();
     });
 
+    // The admin form has no inputs for the fast/ultra-fast tiers, so it submits a
+    // pricing object containing only currency + perKwh. Assigning that object
+    // wholesale deleted both premium rates, and FAST / ULTRA_FAST sessions then
+    // silently billed at the base rate with no way to restore the values via the UI.
+    it("keeps pricing tiers the request did not mention", async () => {
+      const stationDoc = buildStationDoc();
+      stationDoc.pricing = {
+        currency: "IDR",
+        perKwh: 2500,
+        fastPerKwh: 3200,
+        ultraFastPerKwh: 4100,
+      } as never;
+      stationDoc.toObject.mockReturnValue({ id: "station-2" });
+      StationMock.findById.mockResolvedValue(stationDoc);
+
+      const req = buildReq({
+        stationId: "station-2",
+        pricing: { currency: "IDR", perKwh: 2700 },
+      });
+
+      await updateStation(req as any, buildRes() as any, jest.fn());
+
+      expect(stationDoc.pricing).toEqual({
+        currency: "IDR",
+        perKwh: 2700,
+        fastPerKwh: 3200,
+        ultraFastPerKwh: 4100,
+      });
+    });
+
+    it("still overwrites a tier that the request does mention", async () => {
+      const stationDoc = buildStationDoc();
+      stationDoc.pricing = {
+        currency: "IDR",
+        perKwh: 2500,
+        fastPerKwh: 3200,
+      } as never;
+      stationDoc.toObject.mockReturnValue({ id: "station-2" });
+      StationMock.findById.mockResolvedValue(stationDoc);
+
+      const req = buildReq({
+        stationId: "station-2",
+        pricing: { currency: "IDR", perKwh: 2500, fastPerKwh: 9999 },
+      });
+
+      await updateStation(req as any, buildRes() as any, jest.fn());
+
+      expect(stationDoc.pricing).toEqual({
+        currency: "IDR",
+        perKwh: 2500,
+        fastPerKwh: 9999,
+      });
+    });
+
     it("returns 404 when the station cannot be found", async () => {
       StationMock.findById.mockResolvedValue(null);
       const req = buildReq({ stationId: "missing-station" });

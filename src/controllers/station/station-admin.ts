@@ -189,8 +189,23 @@ const updateStation = async (
     station.set("photos", photos);
   }
 
-  if (pricing !== undefined) {
-    station.pricing = pricing;
+  // Merge, don't assign. The admin form has no inputs for the fast/ultra-fast
+  // tiers, so it submits a pricing object with only currency + perKwh — and a
+  // wholesale assignment therefore deleted both premium rates on every save.
+  // FAST and ULTRA_FAST sessions then billed at the base rate, with no way to
+  // restore the values through the UI. A field is only overwritten when the
+  // request actually carries it.
+  if (pricing !== undefined && pricing !== null) {
+    const current = station.pricing as
+      | (Record<string, unknown> & { toObject?: () => Record<string, unknown> })
+      | undefined
+      | null;
+    const currentPlain =
+      current && typeof current.toObject === "function"
+        ? current.toObject()
+        : (current ?? {});
+
+    station.pricing = { ...currentPlain, ...pricing };
   }
 
   if (Array.isArray(amenities)) {
