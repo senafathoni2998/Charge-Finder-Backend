@@ -12,6 +12,11 @@ import {
   isChargingSpeedSupported,
   resolveChargingSpeed,
 } from "../station-charging-helpers";
+import {
+  quoteTicketAmount,
+  type TicketQuote,
+} from "../../../services/payment/pricing";
+import { logger } from "../../../logger";
 
 /**
  * Creates a new charging ticket request for a station
@@ -115,16 +120,50 @@ const requestChargingTicket = async (
     }
   }
 
+  const resolvedTicketKwh =
+    typeof ticketKwh === "number" && Number.isFinite(ticketKwh)
+      ? ticketKwh
+      : undefined;
+
+  // Price the ticket HERE, from the station's own rate card, and freeze the result
+  // onto the document. The client never supplies or influences an amount: it can
+  // only ask what a size costs (GET /stations/:id/quote), and the answer it is
+  // shown is the same computation that is stored here.
+  //
+  // A quote that cannot be produced is not fatal — the ticket is still a valid
+  // request — but it must not be silently replaced with a guess, so the fields are
+  // simply left unset and the failure is logged.
+  let quote: TicketQuote | null = null;
+  if (resolvedTicketKwh !== undefined) {
+    const quoted = quoteTicketAmount({
+      pricing: station.pricing,
+      chargingSpeed: resolvedChargingSpeed,
+      ticketKwh: resolvedTicketKwh,
+    });
+    if (quoted.ok) {
+      quote = quoted.quote;
+    } else {
+      logger.warn(
+        { stationId, reason: quoted.reason },
+        "Could not quote a ticket at request time",
+      );
+    }
+  }
+
   const newTicket = new ChargingTicket({
     station: station._id,
     user: user._id,
     connectorType,
     vehicle: vehicle?._id,
     chargingSpeed: resolvedChargingSpeed,
-    ticketKwh:
-      typeof ticketKwh === "number" && Number.isFinite(ticketKwh)
-        ? ticketKwh
-        : undefined,
+    ticketKwh: resolvedTicketKwh,
+    ...(quote
+      ? {
+          amountIdr: quote.amountIdr,
+          pricePerKwhIdr: quote.pricePerKwhIdr,
+          quotedAt: new Date(),
+        }
+      : {}),
   });
 
   const sess = await mongoose.startSession();

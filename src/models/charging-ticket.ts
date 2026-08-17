@@ -12,6 +12,20 @@ const chargingTicketSchema = new Schema(
       default: "NORMAL",
     },
     ticketKwh: { type: Number, min: 0 },
+    // The price this ticket was sold at, frozen when it was requested.
+    //
+    // Until this existed the only price in the system was computed in the browser
+    // and shown to the user; nothing server-side ever read station.pricing. The
+    // number displayed and the number that would be charged were two independent
+    // calculations — and an admin editing the station's rate in between would
+    // silently change what the user paid after they had agreed to a figure.
+    //
+    // Whole rupiah: IDR is zero-decimal. Rounded exactly once, in
+    // services/payment/pricing.ts, and never recomputed downstream — two roundings
+    // of the same sale is how amounts drift apart.
+    amountIdr: { type: Number, min: 0 },
+    pricePerKwhIdr: { type: Number, min: 0 },
+    quotedAt: { type: Date },
     targetBatteryPercent: { type: Number, min: 0, max: 100 },
     // Optional "notify me at this battery %" threshold (1–99). When the live
     // batteryPercentage crosses it during charging, the progress timer emits a

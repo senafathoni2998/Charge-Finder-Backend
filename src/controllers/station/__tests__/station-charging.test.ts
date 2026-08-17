@@ -182,6 +182,7 @@ describe("station-charging controllers", () => {
     const stationDoc = {
       _id: "station-1",
       connectors: [{ type: "CCS2", powerKW: 120 }],
+      pricing: { currency: "IDR", perKwh: 2500, fastPerKwh: 3200 },
     };
     StationMock.findById.mockResolvedValue(stationDoc);
 
@@ -230,6 +231,18 @@ describe("station-charging controllers", () => {
         connectorType: "CCS2",
         chargingSpeed: "FAST",
         ticketKwh: 20,
+      })
+    );
+    // The amount is stamped onto the ticket at request time, from the server's own
+    // pricer. Until now the only price in the system was computed in the browser
+    // and shown to the user; nothing server-side ever read station.pricing, so the
+    // number displayed and the number that would be charged were two independent
+    // calculations that could disagree.
+    expect(ChargingTicketMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        amountIdr: expect.any(Number),
+        pricePerKwhIdr: expect.any(Number),
+        quotedAt: expect.any(Date),
       })
     );
     expect(ticketDoc.save).toHaveBeenCalledWith({ session });
