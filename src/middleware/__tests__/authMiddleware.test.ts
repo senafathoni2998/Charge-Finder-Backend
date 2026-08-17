@@ -1,5 +1,26 @@
 import { Request, Response, NextFunction } from "express";
+
+const mockFindById = jest.fn();
+jest.mock("../../models/user", () => ({
+  __esModule: true,
+  default: { findById: (...args: any[]) => mockFindById(...args) },
+}));
+
 import { authMiddleware, adminMiddleware } from "../authMiddleware";
+
+// authMiddleware now re-reads the account on each authenticated request. It is one
+// index-covered _id lookup, and it buys two things the session snapshot could not:
+// a suspension takes effect immediately, and a demoted admin stops being an admin
+// before their 24h cookie expires.
+const mockUserLookup = (
+  user: { status?: string; role?: string } | null = { status: "active", role: "user" }
+) => {
+  mockFindById.mockReturnValue({
+    select: jest.fn().mockReturnValue({
+      lean: jest.fn().mockResolvedValue(user),
+    }),
+  });
+};
 
 // Use 'any' for mock types to avoid TypeScript strict type checking on test mocks
 type MockRequest = {
@@ -29,6 +50,11 @@ const buildRes = (): MockResponse => ({
 });
 
 describe("authMiddleware", () => {
+  beforeEach(() => {
+    mockFindById.mockReset();
+    mockUserLookup();
+  });
+
   let consoleSpy: jest.SpyInstance;
 
   beforeEach(() => {
@@ -40,18 +66,18 @@ describe("authMiddleware", () => {
   });
 
   describe("authMiddleware", () => {
-    it("calls next and skips authentication for OPTIONS requests", () => {
+    it("calls next and skips authentication for OPTIONS requests", async () => {
       const req = buildReq({ method: "OPTIONS" });
       const res = buildRes();
       const next = jest.fn();
 
-      authMiddleware(req as any, res as any, next);
+      await authMiddleware(req as any, res as any, next);
 
       expect(next).toHaveBeenCalled();
       expect(res.status).not.toHaveBeenCalled();
     });
 
-    it("returns 401 if session is not present", () => {
+    it("returns 401 if session is not present", async () => {
       const req = buildReq({
         method: "GET",
         session: undefined,
@@ -59,14 +85,14 @@ describe("authMiddleware", () => {
       const res = buildRes();
       const next = jest.fn();
 
-      authMiddleware(req as any, res as any, next);
+      await authMiddleware(req as any, res as any, next);
 
       expect(res.status).toHaveBeenCalledWith(401);
       expect(res.json).toHaveBeenCalledWith({ message: "Unauthorized" });
       expect(next).not.toHaveBeenCalled();
     });
 
-    it("returns 401 if session.user is not present", () => {
+    it("returns 401 if session.user is not present", async () => {
       const req = buildReq({
         method: "GET",
         session: {},
@@ -74,14 +100,14 @@ describe("authMiddleware", () => {
       const res = buildRes();
       const next = jest.fn();
 
-      authMiddleware(req as any, res as any, next);
+      await authMiddleware(req as any, res as any, next);
 
       expect(res.status).toHaveBeenCalledWith(401);
       expect(res.json).toHaveBeenCalledWith({ message: "Unauthorized" });
       expect(next).not.toHaveBeenCalled();
     });
 
-    it("sets req.user and calls next if session.user is present", () => {
+    it("sets req.user and calls next if session.user is present", async () => {
       const mockUser = {
         id: "user-123",
         username: "testuser",
@@ -94,7 +120,7 @@ describe("authMiddleware", () => {
       const res = buildRes();
       const next = jest.fn();
 
-      authMiddleware(req as any, res as any, next);
+      await authMiddleware(req as any, res as any, next);
 
       expect(req.user).toEqual(mockUser);
       expect(next).toHaveBeenCalled();
@@ -106,8 +132,61 @@ describe("authMiddleware", () => {
     // valid session credentials into logs). See app.ts / Sprint 0 security fixes.
   });
 
+  describe("account status enforcement", () => {
+    it("rejects a suspended account even though its session is still valid", async () => {
+      mockUserLookup({ status: "suspended", role: "user" });
+      const req = buildReq({ session: { user: { id: "u1", role: "user" } } });
+      const res = buildRes();
+      const next = jest.fn();
+
+      await authMiddleware(req as any, res as any, next);
+
+      // Suspension previously did nothing at all: the admin UI PATCHed a `status`
+      // field the controller never read and the schema did not have.
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it("rejects a session whose account no longer exists", async () => {
+      mockUserLookup(null);
+      const req = buildReq({ session: { user: { id: "gone", role: "user" } } });
+      const res = buildRes();
+      const next = jest.fn();
+
+      await authMiddleware(req as any, res as any, next);
+
+      expect(res.status).toHaveBeenCalledWith(401);
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it("takes the role from the database, not the session snapshot", async () => {
+      // A demoted admin previously kept admin rights until their 24h cookie
+      // expired, because the role was frozen into the session at login.
+      mockUserLookup({ status: "active", role: "user" });
+      const req = buildReq({ session: { user: { id: "u1", role: "admin" } } });
+      const res = buildRes();
+      const next = jest.fn();
+
+      await authMiddleware(req as any, res as any, next);
+
+      expect(next).toHaveBeenCalled();
+      expect(req.user.role).toBe("user");
+    });
+
+    it("lets an active account through", async () => {
+      mockUserLookup({ status: "active", role: "user" });
+      const req = buildReq({ session: { user: { id: "u1", role: "user" } } });
+      const res = buildRes();
+      const next = jest.fn();
+
+      await authMiddleware(req as any, res as any, next);
+
+      expect(next).toHaveBeenCalled();
+    });
+  });
+
   describe("adminMiddleware", () => {
-    it("calls next and skips authentication for OPTIONS requests", () => {
+    it("calls next and skips authentication for OPTIONS requests", async () => {
       const req = buildReq({ method: "OPTIONS" });
       const res = buildRes();
       const next = jest.fn();
@@ -118,7 +197,7 @@ describe("authMiddleware", () => {
       expect(res.status).not.toHaveBeenCalled();
     });
 
-    it("returns 401 if no user found in req.user or session.user", () => {
+    it("returns 401 if no user found in req.user or session.user", async () => {
       const req = buildReq({
         method: "GET",
         session: {},

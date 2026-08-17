@@ -33,6 +33,7 @@ router.patch(
     check("region").optional().not().isEmpty(),
     check("email").optional().normalizeEmail().isEmail(),
     check("role").optional().isIn(["admin", "user"]),
+    check("status").optional().isIn(["active", "suspended"]),
     check("password").optional().isLength({ min: 6 }),
   ],
   adminControllers.updateUser

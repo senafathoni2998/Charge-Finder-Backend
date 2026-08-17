@@ -119,7 +119,7 @@ const updateUser = async (req: Request, res: Response, next: NextFunction) => {
   }
 
   const { userId } = req.params;
-  const { name, region, email, role, password } = req.body;
+  const { name, region, email, role, password, status } = req.body;
 
   // Fetch user to update
   let user;
@@ -172,6 +172,13 @@ const updateUser = async (req: Request, res: Response, next: NextFunction) => {
   // Update role if valid value provided
   if (role === "admin" || role === "user") {
     user.role = role;
+  }
+
+  // The admin UI has been sending this field since before it existed on the
+  // schema, so the suspend/activate toggle silently no-opped and the chip snapped
+  // back. authMiddleware now enforces it on the next request.
+  if (status === "active" || status === "suspended") {
+    user.status = status;
   }
 
   // Update password if provided (re-hash for security)
