@@ -7,6 +7,7 @@ import type { Request, Response, NextFunction } from "express";
 
 import express from "express";
 import bodyParser from "body-parser";
+import compression from "compression";
 import http from "http";
 import mongoose from "mongoose";
 
@@ -55,6 +56,11 @@ const RECONCILE_INTERVAL_MS = 5 * 60 * 1000;
 // requests are still being served — the load balancer needs to stop routing here
 // BEFORE the listener closes, not after.
 let isDraining = false;
+
+// Station list responses run to a few hundred KB of JSON, most of it repetitive
+// (names, addresses, CSS gradient strings). Over Indonesian mobile networks that
+// is the single largest cost of opening the map, and gzip is close to free here.
+app.use(compression());
 
 app.use(bodyParser.json({ limit: "100kb" }));
 

@@ -17,6 +17,8 @@ export const TRIP_DEFAULTS = {
   // (a nearer stop leading to a viable chain) while keeping worst-case work bounded.
   FANOUT: 5,
   MAX_NODES: 4000,
+  // Hard ceiling on how long a single plan may hold the event loop.
+  MAX_SEARCH_MS: 150,
 };
 
 export type PlanStationConnector = { type: string; powerKW: number };
@@ -233,7 +235,16 @@ export const planTrip = (
 
   type SearchResult = { stops: PlanStop[]; legs: PlanLeg[]; cumulativeKm: number };
 
-  const budget = { nodes: 0, hitLimit: false };
+  // MAX_NODES bounds the SEARCH, not the TIME. Measured against dist/: 819ms at
+  // 1,000 candidate stations and 1,581ms at 2,000 — and fetchCorridorStations
+  // unions two $geoNear queries each capped at 1,000, so 2,000 is reachable. This
+  // is one synchronous run on the only event loop, so a single trip request stalls
+  // every other request queued behind it. The wall clock is the real bound.
+  const budget = {
+    nodes: 0,
+    hitLimit: false,
+    deadline: Date.now() + TRIP_DEFAULTS.MAX_SEARCH_MS,
+  };
 
   const search = (
     current: LatLng,
@@ -268,6 +279,12 @@ export const planTrip = (
     if (depth >= maxStops) return null; // out of stop budget on this path
     if (perStopUsableKm <= MIN_PROGRESS_KM) return null; // a full charge can't advance
     if (budget.nodes >= MAX_NODES) {
+      budget.hitLimit = true;
+      return null;
+    }
+    // Checked every 64 expansions rather than every one: Date.now() is cheap but
+    // not free, and this sits in the hottest loop in the process.
+    if ((budget.nodes & 63) === 0 && Date.now() > budget.deadline) {
       budget.hitLimit = true;
       return null;
     }

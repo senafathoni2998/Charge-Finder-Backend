@@ -8,11 +8,44 @@ services:
     env_file:
       - .env
     environment:
-      REDIS_URL: redis://redis:6379
+      # Password travels in the URL, so the app needs no extra variable.
+      REDIS_URL: "redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379"
     depends_on:
-      - redis
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
 
   redis:
     image: redis:7-alpine
-    ports:
-      - "6379:6379"
+    # Hardened on four axes, every one of which was open before:
+    #
+    # 1. No published port. `ports: 6379:6379` put an unauthenticated Redis
+    #    holding every user session on the host's network interface.
+    # 2. A password.
+    # 3. maxmemory + an eviction policy. Without them Redis grows until something
+    #    kills it, and session writes fail first — logging every user out. This is
+    #    the second half of the unauthenticated fill-up closed in db21085:
+    #    allkeys-lru evicts cache entries under pressure instead of the instance
+    #    falling over.
+    # 4. AOF on a named volume, so a restart does not drop every logged-in
+    #    session on the floor.
+    command: >
+      redis-server
+      --requirepass ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+      --maxmemory 512mb
+      --maxmemory-policy allkeys-lru
+      --appendonly yes
+      --appendfsync everysec
+    expose:
+      - "6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "$REDIS_PASSWORD", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+volumes:
+  redis-data:

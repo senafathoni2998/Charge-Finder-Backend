@@ -30,5 +30,8 @@ const chargingHistorySchema = new Schema(
 
 // Hot path: a user's recent charging history, newest first.
 chargingHistorySchema.index({ user: 1, createdAt: -1 });
+// The history query filters and sorts on endedAt, not createdAt, so the index
+// above could not serve it — Mongo fell back to an in-memory blocking SORT.
+chargingHistorySchema.index({ user: 1, endedAt: -1 });
 
 export default model("ChargingHistory", chargingHistorySchema);

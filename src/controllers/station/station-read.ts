@@ -299,6 +299,16 @@ const getStations = async (
             },
           },
           { $limit: maxResults },
+          // Trim what never leaves the wire usefully. `photos` is the expensive
+          // one: an array of long CSS gradient strings that only StationDetail
+          // renders, and it dominates the list payload. `location` and `__v` are
+          // dropped downstream by shapeAggregatedStation anyway, so projecting
+          // them here just saves the Mongo -> Node hop as well.
+          //
+          // Deliberately KEPT: `notes` (MainPage's isDemoStation reads it),
+          // `pricing` and `amenities` (small, and pricing is wanted for the
+          // price-badge work).
+          { $project: { photos: 0, location: 0, __v: 0 } },
         ];
         nearbyDocs = (await Station.aggregate(geoPipeline)) as Record<
           string,

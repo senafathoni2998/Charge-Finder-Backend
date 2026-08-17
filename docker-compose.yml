@@ -1,5 +1,7 @@
 version: "3.9"
 
+# Local development. Redis keeps its published port here on purpose so you can
+# reach it with redis-cli; docker-compose.prod.yml closes that and adds a password.
 services:
   backend:
     build: .
@@ -14,5 +16,17 @@ services:
 
   redis:
     image: redis:7-alpine
+    # Same memory bound as production: an unbounded dev Redis hides the eviction
+    # behaviour you actually ship with.
+    command: >
+      redis-server
+      --maxmemory 256mb
+      --maxmemory-policy allkeys-lru
+      --appendonly yes
     ports:
       - "6379:6379"
+    volumes:
+      - redis-data:/data
+
+volumes:
+  redis-data:
