@@ -71,10 +71,21 @@ const buildRes = (): MockResponse => ({
   json: jest.fn(),
 });
 
+// Mirrors the paginated query chain: find().select().sort().skip().limit().lean()
+const buildPagedChain = (rows: unknown[]) => {
+  const lean = jest.fn().mockResolvedValue(rows);
+  const limit = jest.fn().mockReturnValue({ lean });
+  const skip = jest.fn().mockReturnValue({ limit });
+  const sort = jest.fn().mockReturnValue({ skip });
+  const select = jest.fn().mockReturnValue({ sort });
+  return { query: { select }, select, sort, skip, limit, lean };
+};
+
 const UserMock = User as unknown as jest.Mock & {
   find: jest.Mock;
   findOne: jest.Mock;
   findById: jest.Mock;
+  countDocuments: jest.Mock;
 };
 const VehicleMock = Vehicle as unknown as jest.Mock & {
     deleteMany: jest.Mock;
@@ -110,15 +121,14 @@ describe("admin-controllers", () => {
 
   describe("getUsers", () => {
     it("returns 500 if database fetch fails", async () => {
-        const req = {};
+        const req = { query: {} };
         const res = buildRes();
         const next = jest.fn();
-        
-        UserMock.find.mockReturnValue({
-            select: jest.fn().mockReturnValue({
-                lean: jest.fn().mockRejectedValue(new Error("DB Error"))
-            })
-        });
+
+        const chain = buildPagedChain([]);
+        chain.lean.mockRejectedValue(new Error("DB Error"));
+        UserMock.find.mockReturnValue(chain.query);
+        UserMock.countDocuments = jest.fn().mockResolvedValue(0);
 
         await getUsers(req as any, res as any, next);
 
@@ -127,22 +137,63 @@ describe("admin-controllers", () => {
     });
 
     it("returns users successfully without passwords", async () => {
-        const req = {};
+        const req = { query: {} };
         const res = buildRes();
         const next = jest.fn();
-        
+
         const mockUsers = [{ name: "User1" }, { name: "User2" }];
-        UserMock.find.mockReturnValue({
-            select: jest.fn().mockReturnValue({
-                lean: jest.fn().mockResolvedValue(mockUsers)
-            })
-        });
+        UserMock.find.mockReturnValue(buildPagedChain(mockUsers).query);
+        UserMock.countDocuments = jest.fn().mockResolvedValue(2);
 
         await getUsers(req as any, res as any, next);
 
         expect(UserMock.find).toHaveBeenCalled();
         expect(res.status).toHaveBeenCalledWith(200);
-        expect(res.json).toHaveBeenCalledWith({ users: mockUsers });
+        expect(res.json).toHaveBeenCalledWith(
+            expect.objectContaining({ users: mockUsers })
+        );
+    });
+
+    // User.find() with no bound loaded every account — each with its embedded
+    // vehicles and tickets arrays — into memory and serialized the lot. At 100k
+    // users that is not a slow page, it is an out-of-memory crash of the whole
+    // process, triggered by an admin opening a screen.
+    it("bounds the query and reports the true total", async () => {
+        const res = buildRes();
+        const chain = buildPagedChain([{ name: "User1" }]);
+        UserMock.find.mockReturnValue(chain.query);
+        UserMock.countDocuments = jest.fn().mockResolvedValue(4321);
+
+        await getUsers({ query: {} } as any, res as any, jest.fn());
+
+        expect(chain.limit).toHaveBeenCalled();
+        expect(chain.limit.mock.calls[0][0]).toBeGreaterThan(0);
+        expect(res.json).toHaveBeenCalledWith(
+            expect.objectContaining({ total: 4321 })
+        );
+    });
+
+    it("clamps a caller-supplied limit", async () => {
+        const res = buildRes();
+        const chain = buildPagedChain([]);
+        UserMock.find.mockReturnValue(chain.query);
+        UserMock.countDocuments = jest.fn().mockResolvedValue(0);
+
+        await getUsers({ query: { limit: "100000" } } as any, res as any, jest.fn());
+
+        expect(chain.limit.mock.calls[0][0]).toBeLessThanOrEqual(500);
+    });
+
+    it("sorts on a stable key so pages cannot overlap or skip rows", async () => {
+        const res = buildRes();
+        const chain = buildPagedChain([]);
+        UserMock.find.mockReturnValue(chain.query);
+        UserMock.countDocuments = jest.fn().mockResolvedValue(0);
+
+        await getUsers({ query: { offset: "50" } } as any, res as any, jest.fn());
+
+        expect(chain.sort).toHaveBeenCalled();
+        expect(chain.skip).toHaveBeenCalledWith(50);
     });
   });
 

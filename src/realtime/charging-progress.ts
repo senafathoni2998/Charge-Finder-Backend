@@ -49,6 +49,17 @@ const removeChargingProgressSubscriber = (key: SubscriberKey, ws: WebSocket) => 
   }
 };
 
+// Live counts for the metrics endpoint. Both of these Maps are the process-local
+// state that Phase 5 has to move into Redis, so watching them grow is also how
+// you know when that work has become urgent.
+export const countChargingProgressSubscribers = () => {
+  let total = 0;
+  for (const set of subscribers.values()) total += set.size;
+  return total;
+};
+
+export const countChargingProgressTimers = () => chargingTimers.size;
+
 export const buildChargingProgressKey = (userId: string, stationId: string) => {
   return `${userId}:${stationId}`;
 };

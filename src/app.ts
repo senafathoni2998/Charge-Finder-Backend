@@ -17,6 +17,8 @@ import { authMiddleware } from "./middleware/authMiddleware";
 import { rateLimitMiddleware } from "./middleware/rateLimit";
 import {
   closeChargingProgressSockets,
+  countChargingProgressSubscribers,
+  countChargingProgressTimers,
   initChargingProgressWebSocketServer,
 } from "./realtime/charging-progress";
 import {
@@ -32,6 +34,8 @@ import { ensureDemoData } from "./startup/ensure-demo-data";
 import { ensureVehicleBatteryDefaults } from "./services/vehicle-battery-service";
 import { reconcileChargingTickets } from "./startup/reconcile-charging";
 import { createShutdownHandler } from "./startup/shutdown";
+import { requestLogger } from "./middleware/request-logger";
+import { registerGauge, renderMetrics } from "./observability/metrics";
 import { notFoundHandler, errorHandler } from "./middleware/error-handler";
 import { IMAGE_PUBLIC_ROOT, IMAGE_UPLOAD_ROOT } from "./utils/image-paths";
 import { isAllowedOrigin } from "./utils/origins";
@@ -60,6 +64,8 @@ let isDraining = false;
 // Station list responses run to a few hundred KB of JSON, most of it repetitive
 // (names, addresses, CSS gradient strings). Over Indonesian mobile networks that
 // is the single largest cost of opening the map, and gzip is close to free here.
+app.use(requestLogger);
+
 app.use(compression());
 
 app.use(bodyParser.json({ limit: "100kb" }));
@@ -143,6 +149,37 @@ app.get("/ready", (_req: Request, res: Response) => {
     mongo: mongoReady,
     redis: redisUp,
   });
+});
+
+// Prometheus scrape. The two gauges are the process-local Maps that Phase 5 has
+// to move into Redis, so watching them is also how you know when horizontal
+// scaling has stopped being optional.
+registerGauge(
+  "cf_charging_ws_subscribers",
+  "Open charging-progress WebSocket subscribers on this instance",
+  countChargingProgressSubscribers,
+);
+registerGauge(
+  "cf_charging_active_timers",
+  "Charging progress timers running on this instance",
+  countChargingProgressTimers,
+);
+
+// Registered before authMiddleware so a scraper needs no session, which means it
+// needs its own gate: subscriber counts and reconciliation stats are internal
+// operational detail, not something to publish. Open in development for
+// convenience; in production it requires METRICS_TOKEN and 404s without it (404
+// rather than 401, so the endpoint's existence is not advertised).
+app.get("/metrics", (req: Request, res: Response) => {
+  if (config.isProduction) {
+    const presented = req.headers["x-metrics-token"];
+    if (!config.metricsToken || presented !== config.metricsToken) {
+      return res.status(404).json({ message: "Not found" });
+    }
+  }
+
+  res.set("Content-Type", "text/plain; version=0.0.4");
+  res.send(renderMetrics());
 });
 
 app.use("/api", rateLimitMiddleware);

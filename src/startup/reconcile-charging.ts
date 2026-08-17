@@ -14,6 +14,7 @@ import {
   ensureChargingProgressTimer,
 } from "../realtime/charging-progress";
 import { logger } from "../logger";
+import { incrementCounter } from "../observability/metrics";
 
 /**
  * Recovers charging sessions that lost their in-process timer.
@@ -160,6 +161,31 @@ export const reconcileChargingTickets = async (): Promise<ReconcileResult> => {
       result.failed += 1;
     }
   }
+
+  // A stranded session pins a physical connector port and locks out every user of
+  // that connector, so these counters are the difference between noticing it and
+  // finding out from a support ticket. finalized > 0 on a routine sweep means
+  // sessions are being lost somewhere upstream and is worth an alert.
+  incrementCounter(
+    "cf_charging_reconcile_scanned_total",
+    result.scanned,
+    "IN_PROGRESS charging tickets examined by the reconciliation sweep",
+  );
+  incrementCounter(
+    "cf_charging_reconcile_finalized_total",
+    result.finalized,
+    "Stranded charging sessions finalized, releasing their connector port",
+  );
+  incrementCounter(
+    "cf_charging_reconcile_rearmed_total",
+    result.rearmed,
+    "Live charging sessions handed back to a progress timer",
+  );
+  incrementCounter(
+    "cf_charging_reconcile_failed_total",
+    result.failed,
+    "Charging tickets the reconciliation sweep could not process",
+  );
 
   if (result.scanned > 0) {
     logger.info({ ...result }, "Charging reconciliation complete");

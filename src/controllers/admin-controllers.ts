@@ -19,11 +19,42 @@ import {
  * @returns JSON response containing array of users (passwords excluded)
  * @security Only excludes password field from response for security
  */
+// An unbounded User.find() loaded every account — each carrying its embedded
+// vehicles and tickets arrays — into memory and serialized the lot. At any real
+// user count that is not a slow page but an out-of-memory crash of the whole
+// process, triggered by an admin opening a screen.
+const DEFAULT_USER_PAGE = 100;
+const MAX_USER_PAGE = 500;
+
+const parsePositiveInt = (value: unknown): number | null => {
+  const parsed = Number(Array.isArray(value) ? value[0] : value);
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : null;
+};
+
 const getUsers = async (req: Request, res: Response, next: NextFunction) => {
+  const requestedLimit = parsePositiveInt(req.query?.limit);
+  const limit = Math.min(
+    requestedLimit && requestedLimit > 0 ? requestedLimit : DEFAULT_USER_PAGE,
+    MAX_USER_PAGE,
+  );
+  const offset = parsePositiveInt(req.query?.offset) ?? 0;
+
   try {
-    // Fetch all users excluding password field for security
-    const users = await User.find().select("-password").lean();
-    res.status(200).json({ users });
+    const [users, total] = await Promise.all([
+      User.find()
+        .select("-password")
+        // _id is monotonic and unique, so pages cannot overlap or skip rows the
+        // way an unstable sort key can.
+        .sort({ _id: 1 })
+        .skip(offset)
+        .limit(limit)
+        .lean(),
+      User.countDocuments(),
+    ]);
+
+    // `total` is returned so the client can say "showing N of M" instead of
+    // presenting a truncated list as the entire user base.
+    res.status(200).json({ users, total, limit, offset });
   } catch (err) {
     return next(new HttpError("Fetching users failed, please try again.", 500));
   }
