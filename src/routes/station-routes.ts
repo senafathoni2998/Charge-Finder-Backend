@@ -152,6 +152,24 @@ router.get(
   stationControllers.getTicketQuote
 );
 
+// --- Station check-ins ---
+// A driver's report of what they actually found. Deliberately NOT gated on having
+// charged here (unlike reviews): the most valuable report comes from someone who
+// arrived and couldn't. Eligibility is proximity, checked in the controller.
+router.post(
+  "/:stationId/check-ins",
+  [
+    check("stationId").not().isEmpty(),
+    check("outcome").isIn(["WORKING", "BROKEN", "OCCUPIED", "INACCESSIBLE"]),
+    check("connectorType").optional().isIn(["CCS2", "Type2", "CHAdeMO"]),
+    check("note").optional({ values: "null" }).isString().isLength({ max: 500 }),
+    // Where the reporter is. Required, because proximity IS the eligibility rule.
+    check("lat").isFloat({ min: -90, max: 90 }).toFloat(),
+    check("lng").isFloat({ min: -180, max: 180 }).toFloat(),
+  ],
+  stationControllers.createStationCheckIn
+);
+
 // --- Station reviews & ratings ---
 // (The public reviews list — GET /api/stations/:stationId/reviews — is registered in
 //  app.ts before the auth middleware, alongside the other public station reads.)

@@ -48,6 +48,9 @@ export type Station = {
   // present on reads.
   ratingAverage?: number;
   ratingCount?: number;
+  trustScore?: number | null;
+  trustSampleCount?: number;
+  trustUpdatedAt?: Date;
   location?: { type: "Point"; coordinates: [number, number] };
 };
 
@@ -114,6 +117,13 @@ const stationSchema = new Schema({
   // rounded to one decimal; both default to 0 for stations with no reviews yet.
   ratingAverage: { type: Number, default: 0, min: 0, max: 5 },
   ratingCount: { type: Number, default: 0, min: 0 },
+  // Denormalized check-in aggregate (see services/station-trust.ts and
+  // recomputeStationTrust). trustScore is deliberately NULLABLE rather than
+  // defaulting to 0: "no evidence" and "everyone says it's broken" are opposite
+  // facts, and a default would make them indistinguishable to every consumer.
+  trustScore: { type: Number, default: null, min: 0, max: 100 },
+  trustSampleCount: { type: Number, default: 0, min: 0 },
+  trustUpdatedAt: { type: Date },
   // GeoJSON point for 2dsphere geo-queries ($geoNear). Kept in sync with lat/lng.
   location: { type: pointSchema, index: "2dsphere", default: undefined },
 });
