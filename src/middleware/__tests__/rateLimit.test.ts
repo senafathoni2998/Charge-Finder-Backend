@@ -13,7 +13,7 @@ jest.mock("../../session/redis", () => {
     isOpen: true,
     incr: (...args: any[]) => mockIncr(...args),
     pExpire: (...args: any[]) => mockPExpire(...args),
-    pTtl: (...args: any[]) => mockPTtl(...args),
+    pTTL: (...args: any[]) => mockPTtl(...args),
   };
   return {
     __esModule: true,

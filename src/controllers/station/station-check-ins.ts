@@ -23,7 +23,7 @@ import { logger } from "../../logger";
  * valuable report comes from the driver who arrived and could not.
  */
 const createStationCheckIn = async (
-  req: Request & { user?: { id: string } },
+  req: Request<{ stationId: string }> & { user?: { id: string } },
   res: Response,
   next: NextFunction,
 ) => {

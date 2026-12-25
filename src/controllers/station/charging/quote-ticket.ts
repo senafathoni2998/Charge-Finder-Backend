@@ -28,7 +28,7 @@ const QUOTE_FAILURES: Record<QuoteFailureReason, { message: string; code: number
  * @returns JSON response with the quote
  */
 const getTicketQuote = async (
-  req: Request & { user?: { id: string } },
+  req: Request<{ stationId: string }> & { user?: { id: string } },
   res: Response,
   next: NextFunction
 ) => {

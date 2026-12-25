@@ -112,7 +112,7 @@ export const createRateLimitMiddleware = (options: RateLimitOptions = {}) => {
       res.setHeader("X-RateLimit-Remaining", remaining.toString());
 
       if (currentCount > limitMax) {
-        const ttlMs = await limiterClient.pTtl(redisKey);
+        const ttlMs = await limiterClient.pTTL(redisKey);
         const ttlMsValue = typeof ttlMs === "number" ? ttlMs : null;
         if (ttlMsValue && ttlMsValue > 0) {
           res.setHeader(

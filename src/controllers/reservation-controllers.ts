@@ -15,7 +15,7 @@ import {
   buildReservationPayload,
 } from "../services/reservation-service";
 
-type SessionReq = Request & {
+type SessionReq<P = Request["params"]> = Request<P> & {
   user?: { id: string; role?: "admin" | "user" };
 };
 
@@ -228,7 +228,7 @@ const getMyReservations = async (
  * @authentication Required.
  */
 const getReservationById = async (
-  req: SessionReq,
+  req: SessionReq<{ reservationId: string }>,
   res: Response,
   next: NextFunction
 ) => {
@@ -281,7 +281,7 @@ const getReservationById = async (
  * @authentication Required.
  */
 const cancelReservation = async (
-  req: SessionReq,
+  req: SessionReq<{ reservationId: string }>,
   res: Response,
   next: NextFunction
 ) => {
@@ -419,7 +419,7 @@ const getAvailability = async (
  * @query upcoming (true → only not-yet-elapsed ACTIVE), status (ACTIVE|CANCELLED)
  */
 const getStationReservations = async (
-  req: Request,
+  req: Request<{ stationId: string }>,
   res: Response,
   next: NextFunction
 ) => {

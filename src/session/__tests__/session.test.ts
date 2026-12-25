@@ -21,7 +21,7 @@ jest.mock("express-session", () => ({
 
 jest.mock("connect-redis", () => ({
   __esModule: true,
-  default: class RedisStore {
+  RedisStore: class RedisStore {
     constructor(public options: unknown) {}
   },
 }));

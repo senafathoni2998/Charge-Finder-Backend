@@ -1,9 +1,10 @@
 import session from "express-session";
+import { RedisStore } from "connect-redis";
 import redisClient from "./redis";
 import { config } from "../config";
 
-// ✅ correct import for connect-redis v7
-const RedisStore = require("connect-redis").default;
+// connect-redis 8+ exposes RedisStore as a named export. Stay on 10.x: 11 dropped
+// its CommonJS build, and this backend still compiles to CommonJS.
 
 const sessionMiddleware = session({
   name: "sid",
