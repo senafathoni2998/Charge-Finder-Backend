@@ -41,7 +41,7 @@ The frontend authenticates against this API using session cookies and subscribes
 
 | Area | Library / Version |
 |---|---|
-| Runtime | Node.js 20 |
+| Runtime | Node.js 24 LTS |
 | Language | TypeScript `^5.9.3` |
 | Web framework | Express `^5.2.1`, body-parser `^2.2.1` |
 | Database | MongoDB via Mongoose `^9.1.1` |
@@ -115,7 +115,7 @@ src/
 
 ### Prerequisites
 
-- Node.js 20
+- Node.js 24 LTS (22.12+ also works)
 - A MongoDB instance (or Atlas connection string)
 - A Redis instance (defaults to `redis://localhost:6379`)
 
@@ -356,7 +356,7 @@ npm run test:ci   # CI mode (--ci --runInBand, serial)
 
 ## Deployment
 
-The service ships as a multi-stage Docker image (`node:20-alpine`). The runtime stage sets `NODE_ENV=production` (secure cookies, HSTS, strict CORS), installs production dependencies only, runs the compiled output, exposes port `5000`, and defines a `/health` HEALTHCHECK.
+The service ships as a multi-stage Docker image (`node:24-alpine`). The runtime stage sets `NODE_ENV=production` (secure cookies, HSTS, strict CORS), installs production dependencies only, runs the compiled output, exposes port `5000`, and defines a `/health` HEALTHCHECK.
 
 **Build & run the image directly:**
 
@@ -381,7 +381,7 @@ DOCKER_IMAGE=<your-image>:<tag> docker compose -f docker-compose.prod.yml up -d
 
 GitHub Actions provides two workflows:
 
-- **Unit tests** — on pull requests and pushes to `main`: `npm ci` → `typecheck` → `build` → `test:ci` (Node 20).
+- **Unit tests** — on pull requests and pushes to `main`: `npm ci` → `typecheck` → `build` → `test:ci` (Node 24).
 - **Build & Push Docker Image** — on tags matching `v*`: builds and pushes `${DOCKERHUB_USERNAME}/charge-finder-backend` to Docker Hub (tagged with the release tag and `latest`) using Buildx with GitHub Actions layer caching.
 
 ## License

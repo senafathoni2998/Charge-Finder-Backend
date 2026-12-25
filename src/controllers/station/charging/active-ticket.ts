@@ -28,7 +28,7 @@ import {
  * @returns JSON response with active ticket or null if none exists
  */
 const getActiveTicketForStation = async (
-  req: Request & { user?: { id: string } },
+  req: Request<{ stationId: string }> & { user?: { id: string } },
   res: Response,
   next: NextFunction
 ) => {

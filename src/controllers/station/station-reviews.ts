@@ -102,7 +102,7 @@ const upsertReview = async (
  * @query limit (default 20, max 100), offset (default 0)
  */
 const listStationReviews = async (
-  req: Request,
+  req: Request<{ stationId: string }>,
   res: Response,
   next: NextFunction
 ) => {
@@ -162,7 +162,7 @@ const listStationReviews = async (
  * @params stationId - Station ID from the URL.
  */
 const getMyStationReview = async (
-  req: Request & { user?: { id: string } },
+  req: Request<{ stationId: string }> & { user?: { id: string } },
   res: Response,
   next: NextFunction
 ) => {
@@ -212,7 +212,7 @@ const getMyStationReview = async (
  * @body rating (1-5, required), comment (optional, <= 1000 chars)
  */
 const createOrUpdateStationReview = async (
-  req: Request & { user?: { id: string } },
+  req: Request<{ stationId: string }> & { user?: { id: string } },
   res: Response,
   next: NextFunction
 ) => {
@@ -299,7 +299,7 @@ const createOrUpdateStationReview = async (
  * @params stationId - Station ID from the URL.
  */
 const deleteMyStationReview = async (
-  req: Request & { user?: { id: string } },
+  req: Request<{ stationId: string }> & { user?: { id: string } },
   res: Response,
   next: NextFunction
 ) => {
@@ -349,7 +349,7 @@ const deleteMyStationReview = async (
  * @params reviewId - Review ID from the URL.
  */
 const adminDeleteStationReview = async (
-  req: Request,
+  req: Request<{ reviewId: string }>,
   res: Response,
   next: NextFunction
 ) => {

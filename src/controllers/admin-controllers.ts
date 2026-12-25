@@ -140,7 +140,7 @@ const createUser = async (req: Request, res: Response, next: NextFunction) => {
  * @file Profile image file (optional, handled by multer middleware)
  * @returns JSON response with updated user details (password excluded)
  */
-const updateUser = async (req: Request, res: Response, next: NextFunction) => {
+const updateUser = async (req: Request<{ userId: string }>, res: Response, next: NextFunction) => {
   // Validate request data
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
@@ -265,7 +265,7 @@ const updateUser = async (req: Request, res: Response, next: NextFunction) => {
  * @params userId - User ID from URL params
  * @returns JSON response confirming deletion
  */
-const deleteUser = async (req: Request, res: Response, next: NextFunction) => {
+const deleteUser = async (req: Request<{ userId: string }>, res: Response, next: NextFunction) => {
   // Validate request data
   const errors = validationResult(req);
   if (!errors.isEmpty()) {

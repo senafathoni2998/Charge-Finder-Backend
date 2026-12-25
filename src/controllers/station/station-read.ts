@@ -408,7 +408,7 @@ const getStations = async (
  * @returns JSON response with station details and charging status
  */
 const getStationById = async (
-  req: Request & { user?: { id: string } },
+  req: Request<{ stationId: string }> & { user?: { id: string } },
   res: Response,
   next: NextFunction,
 ) => {
@@ -499,7 +499,7 @@ const getStationById = async (
  * @returns { availability: { stationId, status, lastUpdatedISO, connectors:[{type,powerKW,ports,availablePorts}] } }
  */
 const getStationAvailability = async (
-  req: Request,
+  req: Request<{ stationId: string }>,
   res: Response,
   next: NextFunction,
 ) => {

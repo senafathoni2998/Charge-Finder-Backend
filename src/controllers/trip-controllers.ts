@@ -15,7 +15,7 @@ import {
   type TripPlan,
 } from "../services/trip-planner-service";
 
-type SessionReq = Request & {
+type SessionReq<P = Request["params"]> = Request<P> & {
   user?: { id: string; role?: "admin" | "user" };
 };
 
@@ -459,7 +459,7 @@ const getMyTrips = async (req: SessionReq, res: Response, next: NextFunction) =>
  * Returns a single saved trip. Owner or admin only.
  * @authentication Required.
  */
-const getTripById = async (req: SessionReq, res: Response, next: NextFunction) => {
+const getTripById = async (req: SessionReq<{ tripId: string }>, res: Response, next: NextFunction) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
     return next(new HttpError("Invalid inputs passed, please check your data.", 422));
@@ -494,7 +494,7 @@ const getTripById = async (req: SessionReq, res: Response, next: NextFunction) =
  * Deletes a saved trip. Owner or admin only.
  * @authentication Required.
  */
-const deleteTrip = async (req: SessionReq, res: Response, next: NextFunction) => {
+const deleteTrip = async (req: SessionReq<{ tripId: string }>, res: Response, next: NextFunction) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
     return next(new HttpError("Invalid inputs passed, please check your data.", 422));
