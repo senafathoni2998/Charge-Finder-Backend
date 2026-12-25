@@ -253,10 +253,16 @@ const startCharging = async (
     }
   }
 
-  let targetBatteryPercent: number | null = null;
+  // Nothing can be added, so the session would end at once and take the ticket.
   if (
-    typeof selectedVehicleBatteryPercent === "number" &&
-    Number.isFinite(selectedVehicleBatteryPercent) &&
+    selectedVehicleBatteryPercent !== null &&
+    selectedVehicleBatteryPercent >= 100
+  ) {
+    return next(new HttpError("This vehicle's battery is already full.", 409));
+  }
+
+  let percentFromKwh: number | null = null;
+  if (
     typeof ticket.ticketKwh === "number" &&
     Number.isFinite(ticket.ticketKwh) &&
     ticket.ticketKwh > 0 &&
@@ -264,19 +270,23 @@ const startCharging = async (
     Number.isFinite(selectedVehicleBatteryCapacity) &&
     selectedVehicleBatteryCapacity > 0
   ) {
-    const percentFromKwh =
-      (ticket.ticketKwh / selectedVehicleBatteryCapacity) * 100;
-    targetBatteryPercent = Math.min(
-      100,
-      Math.max(0, selectedVehicleBatteryPercent + percentFromKwh)
-    );
+    percentFromKwh = (ticket.ticketKwh / selectedVehicleBatteryCapacity) * 100;
   }
 
-  const chargingDurationMs = calculateChargingDurationMs(
-    selectedVehicleBatteryPercent,
-    ticket.chargingSpeed,
-    targetBatteryPercent
-  );
+  const targetBatteryPercent =
+    selectedVehicleBatteryPercent === null || percentFromKwh === null
+      ? null
+      : Math.min(100, selectedVehicleBatteryPercent + percentFromKwh);
+
+  // Without a level only the time for the ticket's kWh is known.
+  const chargingDurationMs =
+    selectedVehicleBatteryPercent === null && percentFromKwh !== null
+      ? calculateChargingDurationMs(0, ticket.chargingSpeed, percentFromKwh)
+      : calculateChargingDurationMs(
+          selectedVehicleBatteryPercent,
+          ticket.chargingSpeed,
+          targetBatteryPercent
+        );
 
   // Atomically claim the port reservation so two concurrent start requests can't
   // each reserve a port for the same ticket: only the request that flips
