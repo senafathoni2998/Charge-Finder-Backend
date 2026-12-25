@@ -116,13 +116,12 @@ describe("vehicle-battery-service", () => {
   });
 
   describe("ensureVehicleBatteryDefaults", () => {
-    it("sets default batteryPercent for vehicles without it", async () => {
+    it("does not make up a level for vehicles without one", async () => {
       await ensureVehicleBatteryDefaults();
 
-      expect(Vehicle.updateMany).toHaveBeenCalledWith(
-        { batteryPercent: { $exists: false } },
-        { $set: { batteryPercent: 100 } }
-      );
+      for (const [, update] of Vehicle.updateMany.mock.calls) {
+        expect(update.$set).not.toHaveProperty("batteryPercent");
+      }
     });
 
     it("sets default lastBatteryUpdatedAt for vehicles without it", async () => {
@@ -143,8 +142,9 @@ describe("vehicle-battery-service", () => {
 
       await ensureVehicleBatteryDefaults();
 
+      // Without a level there is no status to work out.
       expect(Vehicle.find).toHaveBeenCalledWith(
-        { batteryStatus: { $exists: false } },
+        { batteryStatus: { $exists: false }, batteryPercent: { $ne: null } },
         { batteryPercent: 1 }
       );
       expect(Vehicle.bulkWrite).toHaveBeenCalled();
@@ -268,6 +268,20 @@ describe("vehicle-battery-service", () => {
       const result = await refreshVehicleBatterySnapshots([snapshot]);
 
       expect(result[0].batteryPercent).toBe(80);
+    });
+
+    it("keeps an unknown level unknown", async () => {
+      const snapshot = {
+        id: "v1",
+        active: true,
+        chargingStatus: "IDLE",
+        lastBatteryUpdatedAt: new Date(Date.now() - 30 * 60 * 1000),
+      };
+
+      const result = await refreshVehicleBatterySnapshots([snapshot]);
+
+      expect(result).toEqual([snapshot]);
+      expect(Vehicle.bulkWrite).not.toHaveBeenCalled();
     });
 
     it("writes updates to database", async () => {
