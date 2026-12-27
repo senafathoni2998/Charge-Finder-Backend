@@ -130,6 +130,29 @@ export const portsOf = async (stationId: unknown) => {
   );
 };
 
+/**
+ * Lets something happen right after the next read of this kind, so that it always lands
+ * in the middle of what is being tested. Needs jest.restoreAllMocks() afterwards.
+ */
+export const afterNextRead = (
+  model: { find: unknown; findById: unknown },
+  method: "find" | "findById",
+  event: () => Promise<unknown>,
+) => {
+  const read = (model[method] as (...args: unknown[]) => { exec: () => Promise<unknown> })
+    .bind(model);
+  jest.spyOn(model as never, method as never).mockImplementationOnce(((...args: unknown[]) => {
+    const query = read(...args);
+    const exec = query.exec.bind(query);
+    query.exec = async () => {
+      const found = await exec();
+      await event();
+      return found;
+    };
+    return query;
+  }) as never);
+};
+
 type Handler = (req: never, res: never, next: never) => unknown;
 
 /** Calls a controller as this user, and answers what they would get back. */

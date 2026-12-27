@@ -5,6 +5,7 @@ import { logger } from "../logger";
 import { finalizeChargingTicket } from "../services/charging-ticket-service";
 import { repairStationPorts, sweepCharging } from "../startup/charging-sweep";
 import {
+  afterNextRead,
   connector,
   makeCharging,
   makeStation,
@@ -70,34 +71,14 @@ describe("putting impossible port counts right", () => {
 describe("putting port counts right while people charge", () => {
   afterEach(() => jest.restoreAllMocks());
 
-  /** Lets something happen right after the next read of this kind. */
-  const after = (
-    model: { find: unknown; findById: unknown },
-    method: "find" | "findById",
-    event: () => Promise<unknown>,
-  ) => {
-    const read = (model[method] as (...args: unknown[]) => { exec: () => Promise<unknown> })
-      .bind(model);
-    jest.spyOn(model as never, method as never).mockImplementationOnce(((...args: unknown[]) => {
-      const query = read(...args);
-      const exec = query.exec.bind(query);
-      query.exec = async () => {
-        const found = await exec();
-        await event();
-        return found;
-      };
-      return query;
-    }) as never);
-  };
-
   it("does not take a port away from a station that is right", async () => {
     const station = await makeStation();
     await makeCharging(station._id);
     let other: Awaited<ReturnType<typeof makeCharging>>;
-    after(Station, "findById", async () => {
+    afterNextRead(Station, "findById", async () => {
       other = await makeCharging(station._id);
     });
-    after(ChargingTicket, "find", () =>
+    afterNextRead(ChargingTicket, "find", () =>
       finalizeChargingTicket(other.ticket.id, other.user.id),
     );
 
@@ -108,7 +89,7 @@ describe("putting port counts right while people charge", () => {
 
   it("counts again when somebody starts just before it writes", async () => {
     const station = await makeStation({ connectors: [connector("CCS2", 5)] });
-    after(ChargingTicket, "find", () => makeCharging(station._id));
+    afterNextRead(ChargingTicket, "find", () => makeCharging(station._id));
 
     expect(await repairStationPorts()).toBe(1);
 

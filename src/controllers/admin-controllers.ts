@@ -6,8 +6,12 @@ import mongoose from "mongoose";
 import HttpError from "../models/http-error";
 import User from "../models/user";
 import Vehicle from "../models/vehicle";
+import ChargingHistory from "../models/charging-history";
 import ChargingTicket from "../models/charging-ticket";
 import Reservation from "../models/reservation";
+import StationCheckIn from "../models/station-check-in";
+import StationReview from "../models/station-review";
+import Trip from "../models/trip";
 import { logger } from "../logger";
 import { clearChargingProgressTimer } from "../realtime/charging-progress";
 import { keepSignedIn } from "../services/account-session";
@@ -280,11 +284,12 @@ const updateUser = async (req: Request<{ userId: string }>, res: Response, next:
 };
 
 /**
- * Deletes a user and all associated data
+ * Deletes a user and what the app kept about them
  * 
  * @purpose Admin endpoint to completely remove a user from the system
- * @cascade Deletes all user's vehicles and charging tickets, gives the port of a running
- *   session back, and cancels reservations that are not over yet
+ * @cascade Deletes the user's vehicles, charging tickets, charging history, reservations
+ *   and trips, and gives the port of a running session back. Reviews and condition
+ *   reports stay without a name, and the reports without the reporter's position
  * @transaction Uses MongoDB session to ensure atomic deletion of related data
  * @cleanup Removes user's profile image from file system after successful deletion
  * @params userId - User ID from URL params
@@ -337,12 +342,26 @@ const deleteUser = async (req: Request<{ userId: string }>, res: Response, next:
 
       await Vehicle.deleteMany({ owner: userId }).session(session);
       await ChargingTicket.deleteMany({ user: userId }).session(session);
-      // These would keep a port free for somebody who is not coming.
-      await Reservation.updateMany(
-        { user: userId, status: "ACTIVE", endTime: { $gt: new Date() } },
-        { $set: { status: "CANCELLED" } },
-        { session }
+      await ChargingHistory.deleteMany({ user: userId }).session(session);
+      await Reservation.deleteMany({ user: userId }).session(session);
+      await Trip.deleteMany({ user: userId }).session(session);
+
+      // Reviews and condition reports are about the station, so they stay, under an id
+      // that is nobody's. One id for the whole account: the trust score counts people,
+      // and a station has one review per person.
+      const nobody = new mongoose.Types.ObjectId();
+      const options = { session, timestamps: false };
+      await StationReview.updateMany(
+        { user: userId },
+        { $set: { user: nobody } },
+        options
       );
+      await StationCheckIn.updateMany(
+        { user: userId },
+        { $set: { user: nobody }, $unset: { reportedFrom: 1 } },
+        options
+      );
+
       await User.deleteOne({ _id: userId }).session(session);
 
       return charging.map((ticket) => ticket.id);

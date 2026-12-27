@@ -25,7 +25,11 @@ jest.mock("mongoose", () => ({
 
 // What deleting changes is tested against a real database, in
 // src/__dbtests__/delete-user.test.ts.
+jest.mock("../../models/charging-history", () => ({}));
 jest.mock("../../models/reservation", () => ({}));
+jest.mock("../../models/station-check-in", () => ({}));
+jest.mock("../../models/station-review", () => ({}));
+jest.mock("../../models/trip", () => ({}));
 jest.mock("../../services/charging-ticket-service", () => ({}));
 jest.mock("../../realtime/charging-progress", () => ({}));
 

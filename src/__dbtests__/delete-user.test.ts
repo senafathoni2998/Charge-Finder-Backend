@@ -1,16 +1,27 @@
+import mongoose, { Types } from "mongoose";
+
+import ChargingHistory from "../models/charging-history";
 import ChargingTicket from "../models/charging-ticket";
 import Reservation from "../models/reservation";
+import StationCheckIn from "../models/station-check-in";
+import StationReview from "../models/station-review";
+import Trip from "../models/trip";
 import User from "../models/user";
 import Vehicle from "../models/vehicle";
 import { deleteUser } from "../controllers/admin-controllers";
 import { startCharging } from "../controllers/station/charging/start-charging";
+import { listStationReviews } from "../controllers/station/station-reviews";
 import { logger } from "../logger";
 import {
   countChargingProgressTimers,
   ensureChargingProgressTimer,
 } from "../realtime/charging-progress";
+import { finalizeChargingTicket } from "../services/charging-ticket-service";
+import { recomputeStationTrust } from "../services/station-check-in-service";
+import type { CheckInOutcome } from "../services/station-trust";
 import { deletePublicImageFile } from "../utils/image-paths";
 import {
+  afterNextRead,
   call,
   makeCharging,
   makeStation,
@@ -28,10 +39,61 @@ jest.mock("../utils/image-paths", () => ({
 
 useTestDatabase();
 
+afterEach(() => jest.restoreAllMocks());
+
 const remove = async (user: { id: string }) =>
   call(deleteUser, { user: await makeUser({ role: "admin" }), params: { userId: user.id } });
 
 const hours = (n: number) => new Date(Date.now() + n * 3_600_000);
+
+const place = { lat: -6.2, lng: 106.8 };
+
+/** What the app keeps about somebody, next to their account, car and ticket. */
+const leaveTraces = async (user: Types.ObjectId, station: Types.ObjectId) => {
+  await ChargingHistory.create({
+    user,
+    station,
+    ticketId: new Types.ObjectId(),
+    endedAt: hours(-30),
+    outcome: "COMPLETED",
+  });
+  await Trip.create({
+    user,
+    origin: place,
+    destination: place,
+    fullRangeKm: 400,
+    feasible: true,
+  });
+  await Reservation.create(
+    [-30, -0.5, 5].map((from) => ({
+      user,
+      station,
+      connectorType: "CCS2" as const,
+      startTime: hours(from),
+      endTime: hours(from + 1),
+    })),
+  );
+  await StationReview.create({ user, station, rating: 4 });
+  await StationCheckIn.create({
+    user,
+    station,
+    day: "2026-12-26",
+    outcome: "WORKING",
+    reportedFrom: place,
+  });
+};
+
+/** Per collection, every row that has this id in it somewhere. */
+const rowsWith = async (id: string) => {
+  const found: Record<string, unknown[]> = {};
+  for (const model of Object.values(mongoose.models)) {
+    const rows = (await model.find().sort({ _id: 1 }).lean()).filter((row) =>
+      JSON.stringify(row).includes(id),
+    );
+    if (rows.length > 0) found[model.modelName] = rows;
+  }
+  return found;
+};
 
 describe("deleting a user", () => {
   it("ends their charge, and gives the port back", async () => {
@@ -61,50 +123,112 @@ describe("deleting a user", () => {
     expect((await portsOf(station._id))?.[0]).toBe("CCS2 3/4");
   });
 
-  // A reservation holds a port, and nobody would come for it.
-  it("cancels what they had reserved, but not what is over", async () => {
-    const user = await makeUser();
-    const other = await makeUser();
-    const { _id: station } = await makeStation();
-    const reserve = (owner: typeof user, from: number) =>
-      Reservation.create({
-        user: owner._id,
-        station,
-        connectorType: "CCS2",
-        startTime: hours(from),
-        endTime: hours(from + 1),
-      });
-    const past = await reserve(user, -5);
-    const now = await reserve(user, -0.5);
-    const later = await reserve(user, 5);
-    const theirs = await reserve(other, 5);
+  it("leaves nothing that points at them, and takes nothing from anybody else", async () => {
+    const station = await makeStation();
+    const { user } = await makeCharging(station._id);
+    const { user: other } = await makeCharging(station._id);
+    await leaveTraces(user._id, station._id);
+    await leaveTraces(other._id, station._id);
+    const theirs = await rowsWith(other.id);
+    expect(Object.keys(theirs).sort()).toEqual([
+      "ChargingHistory",
+      "ChargingTicket",
+      "Reservation",
+      "StationCheckIn",
+      "StationReview",
+      "Trip",
+      "User",
+      "Vehicle",
+    ]);
 
     await remove(user);
 
-    const status = async ({ _id }: typeof past) =>
-      (await Reservation.findById(_id).lean())?.status;
-    expect(await Promise.all([past, now, later, theirs].map(status))).toEqual([
-      "ACTIVE",
-      "CANCELLED",
-      "CANCELLED",
-      "ACTIVE",
-    ]);
+    expect(await rowsWith(user.id)).toEqual({});
+    expect(await rowsWith(other.id)).toEqual(theirs);
   });
 
-  it("deletes nothing when one of the steps fails", async () => {
+  it("keeps the reviews of people who are gone, without a name", async () => {
+    const station = await makeStation();
+    const people = [await makeUser({ name: "Budi" }), await makeUser({ name: "Sari" })];
+    for (const [i, { _id: user }] of people.entries()) {
+      await StationReview.create({
+        user,
+        station: station._id,
+        rating: 4 + i,
+        comment: "Dekat musala",
+        createdAt: hours(-48 - i),
+      });
+    }
+    const list = async () =>
+      (await call(listStationReviews, { params: { stationId: station.id } })).body;
+    const before = await list();
+    expect(before.reviews.map((review: any) => review.user.name)).toEqual(["Budi", "Sari"]);
+
+    for (const person of people) await remove(person);
+
+    const nobody = { id: null, name: null, image: null };
+    expect(await list()).toEqual({
+      ...before,
+      reviews: before.reviews.map((review: any) => ({ ...review, user: nobody })),
+    });
+  });
+
+  // The score counts people: two who are gone are still two, and two reports by one of
+  // them are still one person's.
+  it("keeps their reports in the score, but not where they were sent from", async () => {
+    const station = await makeStation();
+    const report = (user: Types.ObjectId, day: string, outcome: CheckInOutcome) =>
+      StationCheckIn.create({ user, station: station._id, day, outcome, reportedFrom: place });
+    const [gone, alsoGone, ...stay] = await Promise.all([0, 0, 0, 0].map(() => makeUser()));
+    await report(gone._id, "2026-12-25", "BROKEN");
+    await report(gone._id, "2026-12-26", "BROKEN");
+    for (const { _id } of [alsoGone, ...stay]) await report(_id, "2026-12-26", "WORKING");
+    const before = await recomputeStationTrust(station.id);
+    expect(before).toMatchObject({ score: 75, sampleCount: 4 });
+
+    await remove(gone);
+    await remove(alsoGone);
+
+    expect(await recomputeStationTrust(station.id)).toEqual(before);
+    const known = await StationCheckIn.find({ reportedFrom: { $exists: true } });
+    expect(known.map(({ user }) => String(user)).sort()).toEqual(
+      stay.map(({ id }) => id).sort(),
+    );
+  });
+
+  it("deletes nothing when the last step fails", async () => {
     const station = await makeStation();
     const { user } = await makeCharging(station._id);
-    const cancel = jest
-      .spyOn(Reservation, "updateMany")
-      .mockRejectedValueOnce(new Error("mongo down"));
+    await leaveTraces(user._id, station._id);
+    const before = await rowsWith(user.id);
+    const last = jest.spyOn(User, "deleteOne").mockImplementationOnce(() => {
+      throw new Error("mongo down");
+    });
 
     expect((await remove(user)).status).toBe(500);
-    cancel.mockRestore();
 
-    expect(await User.countDocuments({ _id: user._id })).toBe(1);
-    expect(await Vehicle.countDocuments({ owner: user._id })).toBe(1);
-    expect(await ChargingTicket.countDocuments({ user: user._id })).toBe(1);
+    expect(last).toHaveBeenCalledTimes(1);
+    expect(await rowsWith(user.id)).toEqual(before);
     expect((await portsOf(station._id))?.[0]).toBe("CCS2 3/4");
+  });
+
+  // Ending a session writes it to the history. Deleting has to start over then, or that
+  // row stays.
+  it("leaves nothing behind when their session ends meanwhile", async () => {
+    const station = await makeStation();
+    const { user, ticket } = await makeCharging(station._id);
+    afterNextRead(ChargingTicket, "find", async () => {
+      await finalizeChargingTicket(ticket.id, user.id, {
+        ticketSnapshot: { id: ticket.id },
+        outcome: "COMPLETED",
+      });
+      expect(await ChargingHistory.countDocuments({ user: user._id })).toBe(1);
+    });
+
+    expect((await remove(user)).status).toBe(200);
+
+    expect(await rowsWith(user.id)).toEqual({});
+    expect((await portsOf(station._id))?.[0]).toBe("CCS2 4/4");
   });
 
   it("does not lose a port when they press Start in the same moment", async () => {

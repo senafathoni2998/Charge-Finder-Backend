@@ -30,7 +30,8 @@ const stationCheckInSchema = new Schema(
     outcome: { type: String, enum: CHECK_IN_OUTCOMES, required: true },
     note: { type: String, maxlength: 500, trim: true },
     // Where the reporter was when they filed it. Kept so a proximity rule can be
-    // audited or tightened later without losing the evidence.
+    // audited or tightened later without losing the evidence. Goes when the account is
+    // deleted.
     reportedFrom: {
       lat: { type: Number, min: -90, max: 90 },
       lng: { type: Number, min: -180, max: 180 },
