@@ -12,6 +12,7 @@ import {
   ensureChargingProgressTimer,
 } from "../../../realtime/charging-progress";
 import {
+  MIN_CHARGING_DURATION_MS,
   adjustStationConnectorAvailability,
   buildChargingTicketPayload,
   calculateChargingDurationMs,
@@ -157,15 +158,19 @@ const beginSession = async (request: StartRequest, session: ClientSession) => {
       ? null
       : Math.min(100, batteryPercent + percentFromKwh);
 
+  // Never less than the minimum. The level, the ticket and the capacity all come from
+  // the driver, and a session that is over at once opens the station's reviews.
   // Without a level only the time for the ticket's kWh is known.
-  const chargingDurationMs =
+  const chargingDurationMs = Math.max(
+    MIN_CHARGING_DURATION_MS,
     batteryPercent === null && percentFromKwh !== null
       ? calculateChargingDurationMs(0, chargingSpeed, percentFromKwh)
       : calculateChargingDurationMs(
           batteryPercent,
           chargingSpeed,
           targetBatteryPercent
-        );
+        )
+  );
 
   // Cap the notify-at threshold to the battery % this session can actually reach
   // (its target). A threshold above the reachable target could never fire as a

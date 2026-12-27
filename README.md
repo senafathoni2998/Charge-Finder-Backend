@@ -247,7 +247,7 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 | PATCH | `/api/stations/update-station` | admin | Update a station |
 | DELETE | `/api/stations/delete-station` | admin | Delete a station |
 | POST | `/api/stations/request-ticket` | auth | Create a `REQUESTED` charging ticket with a fixed price. `ticketKwh` is required. Replaces the caller's unused ticket for this station. 409 when the station is offline or has no usable price, while the caller is charging there, or when they hold a paid ticket for it |
-| POST | `/api/stations/start-charging` | auth | Start charging on a ticket; ticket, port and car change in one transaction; broadcasts `started`. One running session per account (409). The connector must be on the car (422). Optional `batteryPercent` (0-100) is the starting level and is saved to the car |
+| POST | `/api/stations/start-charging` | auth | Start charging on a ticket; ticket, port and car change in one transaction; broadcasts `started`. One running session per account (409). The connector must be on the car (422). Optional `batteryPercent` (0-100) is the starting level and is saved to the car. A session takes at least 30 seconds |
 | PATCH | `/api/stations/charging-progress` | auth | Recompute progress; auto-finalizes at 100%; broadcasts `progress`/`completed` |
 | POST | `/api/stations/complete-charging` | auth | Finalize as `COMPLETED` once its time is up, 409 before that (or cancel at any time with `cancel:true`); broadcasts `completed` |
 | POST | `/api/stations/cancel-charging` | auth | Cancel the active session; releases port; broadcasts `cancelled` |

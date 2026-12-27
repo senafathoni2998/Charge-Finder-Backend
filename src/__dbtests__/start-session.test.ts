@@ -233,6 +233,26 @@ describe("how long a session takes", () => {
 
     expect((await ChargingTicket.findById(ticket._id).lean())?.notifyAtPercent).toBe(saved);
   });
+
+  // The driver gives the battery level, the size of the ticket and of the battery. Each
+  // of them could end a session at once, and with that open the reviews of the station.
+  it.each([
+    ["the battery is almost full", { batteryPercent: 99 }, {}],
+    ["the ticket is tiny", {}, { ticket: { ticketKwh: 0.1 } }],
+    ["the battery is huge", {}, { vehicle: { batteryCapacity: 100_000 } }],
+    [
+      "the ticket is tiny and the level unknown",
+      {},
+      { ticket: { ticketKwh: 0.1 }, vehicle: { batteryPercent: undefined } },
+    ],
+  ])("is never less than half a minute (%s)", async (_why, body, over) => {
+    const { start } = await setUp(over);
+
+    const answer = await start(body);
+
+    expect(answer.status).toBe(200);
+    expect(answer.body.ticket.chargingDurationMs).toBe(30_000);
+  });
 });
 
 describe("the battery level given when starting", () => {
