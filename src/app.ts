@@ -13,7 +13,11 @@ import mongoose from "mongoose";
 
 import { connectRedis, disconnectRedis, redisReady } from "./session/redis";
 import sessionMiddleware from "./session/session";
-import { authMiddleware } from "./middleware/authMiddleware";
+import {
+  authMiddleware,
+  optionalAuthMiddleware,
+} from "./middleware/authMiddleware";
+import { rejectForeignOrigin } from "./middleware/origin-check";
 import { rateLimitMiddleware } from "./middleware/rateLimit";
 import {
   closeChargingProgressSockets,
@@ -31,6 +35,7 @@ import vehicle from "./models/vehicle";
 import { ensureAdminUser } from "./startup/ensure-admin";
 import { ensureStationsSeeded } from "./startup/ensure-stations";
 import { ensureDemoData } from "./startup/ensure-demo-data";
+import { refreshStaleTrust } from "./services/station-check-in-service";
 import { ensureVehicleBatteryDefaults } from "./services/vehicle-battery-service";
 import { reconcileChargingTickets } from "./startup/reconcile-charging";
 import { createShutdownHandler } from "./startup/shutdown";
@@ -128,6 +133,10 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
+// CORS above only decides who may read an answer; this decides who may ask for a
+// change.
+app.use(rejectForeignOrigin);
+
 // Liveness: is the process up at all? Deliberately does NOT check dependencies —
 // a Redis blip should not get the container killed and restarted.
 app.get("/health", (_req: Request, res: Response) => {
@@ -186,12 +195,13 @@ app.use("/api", rateLimitMiddleware);
 
 app.use("/api/auth", authRoutes);
 
-// Public stations list (no login required).
-app.get("/api/stations", getStations);
+// Public stations list (no login required). Someone who is signed in also sees where
+// they are charging, so the session still has to be checked.
+app.get("/api/stations", optionalAuthMiddleware, getStations);
 // Live connector availability (no login required) — registered before the
 // :stationId detail route; both are distinct paths so order is not significant.
 app.get("/api/stations/:stationId/availability", getStationAvailability);
-app.get("/api/stations/:stationId", getStationById);
+app.get("/api/stations/:stationId", optionalAuthMiddleware, getStationById);
 // Public reviews list for a station (no login required).
 app.get("/api/stations/:stationId/reviews", listStationReviews);
 
@@ -245,6 +255,7 @@ mongoose
       // next deploy.
       const reconcileTimer = setInterval(() => {
         void reconcileChargingTickets();
+        void refreshStaleTrust();
       }, RECONCILE_INTERVAL_MS);
       reconcileTimer.unref?.();
 

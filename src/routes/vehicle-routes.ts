@@ -1,5 +1,6 @@
 import express from "express";
 import { check } from "express-validator";
+import { idField } from "./validators";
 
 const router = express.Router();
 
@@ -21,7 +22,7 @@ router.post(
 router.patch(
     "/update-vehicle",
     [
-        check("vehicleId").not().isEmpty(),
+        idField("vehicleId"),
         check("userId").optional().not().isEmpty(),
         check("name").optional().not().isEmpty(),
         check("connector_type").optional().isArray({ min: 1 }),
@@ -35,7 +36,7 @@ router.patch(
 router.patch(
     "/set-active-vehicle",
     [
-        check("vehicleId").not().isEmpty(),
+        idField("vehicleId"),
         check("userId").optional().not().isEmpty(),
         check("active").optional().isBoolean().toBoolean(),
     ],
@@ -44,13 +45,13 @@ router.patch(
 
 router.delete(
     "/delete-vehicle",
-    [check("vehicleId").not().isEmpty(), check("userId").optional().not().isEmpty()],
+    [idField("vehicleId"), check("userId").optional().not().isEmpty()],
     vehicleControllers.deleteVehicle
 );
 
 router.get(
     "/:vehicleId",
-    [check("vehicleId").not().isEmpty()],
+    [idField("vehicleId")],
     vehicleControllers.getVehicleById
 );
 

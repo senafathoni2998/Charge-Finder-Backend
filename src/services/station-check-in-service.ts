@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 
 import Station from "../models/station";
 import StationCheckIn from "../models/station-check-in";
+import { isDuplicateKeyError } from "../utils/duplicate-key";
 import { haversineKm } from "../utils/geo";
 import { logger } from "../logger";
 import {
@@ -9,6 +10,7 @@ import {
   TRUST_WINDOW_MS,
   computeTrust,
   type CheckInOutcome,
+  type TrustInput,
   type TrustResult,
 } from "./station-trust";
 
@@ -26,15 +28,7 @@ import {
 // broken" from across the city cannot move a station's score.
 export const CHECK_IN_MAX_DISTANCE_KM = 0.5;
 
-// One report per user per station per window. A check-in is an event, so repeats
-// are legitimate — but not every thirty seconds, and not as a way to bury someone
-// else's report under your own.
-export const CHECK_IN_COOLDOWN_MS = 30 * 60 * 1000;
-
-export type CheckInRejection =
-  | "too-far"
-  | "too-soon"
-  | "station-missing-location";
+export type CheckInRejection = "too-far" | "station-missing-location";
 
 export const isWithinCheckInRange = (
   station: { lat?: unknown; lng?: unknown },
@@ -56,20 +50,61 @@ export const isWithinCheckInRange = (
   return { ok: true };
 };
 
-export const hasRecentCheckIn = async (
-  userId: string,
-  stationId: string,
-  now: Date = new Date(),
-): Promise<boolean> => {
-  if (!userId || !stationId) return false;
+// Jakarta is seven hours ahead of UTC all year round.
+const JAKARTA_OFFSET_MS = 7 * 60 * 60 * 1000;
 
-  const since = new Date(now.getTime() - CHECK_IN_COOLDOWN_MS);
-  const existing = await StationCheckIn.exists({
-    user: userId,
-    station: stationId,
-    createdAt: { $gte: since },
-  });
-  return Boolean(existing);
+/** The date in Jakarta, "2026-12-26". One person has one report per station on it. */
+export const checkInDay = (now: Date): string =>
+  new Date(now.getTime() + JAKARTA_OFFSET_MS).toISOString().slice(0, 10);
+
+/**
+ * Saves a report, in place of an earlier one by the same person on the same day.
+ *
+ * It replaces the whole document. Updating only what was sent would leave "the
+ * cable is broken" attached to the report that says it works again.
+ */
+export const saveCheckIn = async (
+  report: {
+    user: string;
+    station: string;
+    outcome: CheckInOutcome;
+    connectorType?: string;
+    note?: string;
+    reportedFrom: { lat: number; lng: number };
+  },
+  now: Date = new Date(),
+) => {
+  const day = checkInDay(now);
+  const replace = () =>
+    StationCheckIn.findOneAndReplace(
+      { station: report.station, user: report.user, day },
+      { ...report, day },
+      {
+        upsert: true,
+        returnDocument: "after",
+        runValidators: true,
+        includeResultMetadata: true,
+      },
+    );
+
+  let result;
+  try {
+    result = await replace();
+  } catch (err) {
+    if (!isDuplicateKeyError(err)) {
+      throw err;
+    }
+    // A simultaneous report was first, so now there is one to replace.
+    result = await replace();
+  }
+
+  if (!result.value) {
+    throw new Error("The report was not stored");
+  }
+  return {
+    checkIn: result.value,
+    created: !result.lastErrorObject?.updatedExisting,
+  };
 };
 
 /**
@@ -102,12 +137,9 @@ export const recomputeStationTrust = async (
     const since = new Date(Date.now() - TRUST_WINDOW_MS);
     const checkIns = await StationCheckIn.find(
       { station: stationId, createdAt: { $gte: since } },
-      { outcome: 1, createdAt: 1 },
+      { user: 1, outcome: 1, createdAt: 1 },
     ).lean();
-
-    trust = computeTrust(
-      checkIns as unknown as { outcome: CheckInOutcome; createdAt: Date }[],
-    );
+    trust = computeTrust(checkIns as unknown as TrustInput[]);
   } catch (err) {
     logger.error({ err, stationId }, "Failed to recompute station trust");
     return empty;
@@ -126,6 +158,49 @@ export const recomputeStationTrust = async (
   }
 
   return trust;
+};
+
+// How old a score may get before it is worked out again.
+const TRUST_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+// Per round. With a round every five minutes that is 57,600 stations a day, and one
+// round stays short enough not to get in the way of someone starting a charge.
+const TRUST_REFRESH_BATCH = 200;
+
+/**
+ * Works out again every score that is more than a day old.
+ *
+ * A score is only computed when someone reports, but it also has to change when
+ * nobody does: reports lose weight, and after 60 days they no longer count. Without
+ * this, a station nobody visits any more keeps saying "100% works".
+ *
+ * Runs from a timer, so it never throws. The cached station pages are left alone:
+ * they expire by themselves within half a minute.
+ */
+export const refreshStaleTrust = async (
+  now: Date = new Date(),
+): Promise<number> => {
+  let stale: { _id: unknown }[];
+  try {
+    stale = await Station.find(
+      {
+        trustSampleCount: { $gt: 0 },
+        trustUpdatedAt: { $lt: new Date(now.getTime() - TRUST_MAX_AGE_MS) },
+      },
+      { _id: 1 },
+    )
+      .sort({ trustUpdatedAt: 1 })
+      .limit(TRUST_REFRESH_BATCH)
+      .lean();
+  } catch (err) {
+    logger.error({ err }, "Failed to look for stale station trust");
+    return 0;
+  }
+
+  for (const { _id } of stale) {
+    await recomputeStationTrust(String(_id));
+  }
+  return stale.length;
 };
 
 export { MIN_CONFIDENT_SAMPLES };

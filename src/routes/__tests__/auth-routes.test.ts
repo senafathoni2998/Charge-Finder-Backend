@@ -3,6 +3,7 @@ export {};
 
 // Mock dependencies before importing routes
 jest.mock("../../middleware/authMiddleware", () => ({
+  authMiddleware: jest.fn((req: any, res: any, next: any) => next()),
   adminMiddleware: jest.fn((req: any, res: any, next: any) => next()),
 }));
 
@@ -25,7 +26,10 @@ jest.mock("../../controllers/auth-controllers", () => ({
 }));
 
 const authRoutes = require("../auth-routes");
-const { adminMiddleware } = require("../../middleware/authMiddleware");
+const {
+  adminMiddleware,
+  authMiddleware,
+} = require("../../middleware/authMiddleware");
 const { createRateLimitMiddleware } = require("../../middleware/rateLimit");
 const { fileUpload } = require("../../middleware/fileUpload");
 
@@ -66,8 +70,15 @@ describe("auth-routes", () => {
   });
 
   describe("middleware configuration", () => {
-    it("uses adminMiddleware for admin signup", () => {
-      expect(adminMiddleware).toBeDefined();
+    // These routes sit above the global authMiddleware, so this one has to bring its
+    // own. Without it the admin check only had the session to go by.
+    it("checks the account, then the role, before anything else in admin signup", () => {
+      const { stack } = authRoutes.stack.find(
+        (layer: any) => layer.route?.path === "/admin/signup"
+      ).route;
+
+      expect(stack[0].handle).toBe(authMiddleware);
+      expect(stack[1].handle).toBe(adminMiddleware);
     });
 
     it("uses createRateLimitMiddleware for signup", () => {

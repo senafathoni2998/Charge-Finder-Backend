@@ -370,6 +370,105 @@ describe("admin-controllers", () => {
     });
   });
 
+  describe("changing a password as admin", () => {
+    const change = async (body: object, account: string) => {
+        const session: any = {
+            regenerate: jest.fn((done) => done()),
+            save: jest.fn((done) => done())
+        };
+        const req = {
+            params: { userId: account }, body, session, user: { id: "admin-1", role: "admin" }
+        };
+        const stored: any = {};
+        const user: any = {
+            id: account, name: "Budi", role: "admin", toObject: () => ({}),
+            // What was saved, not what the object holds afterwards: only the database
+            // signs anybody out.
+            save: jest.fn(async () => {
+                stored.passwordChangedAt = user.passwordChangedAt;
+            })
+        };
+        UserMock.findById.mockResolvedValue(user);
+        bcryptHashMock.mockResolvedValue("new_hashed_pw");
+        const res = buildRes();
+        await updateUser(req as any, res as any, jest.fn());
+        expect(res.status).toHaveBeenCalledWith(200);
+        return { stored, session };
+    };
+
+    it("signs that person out everywhere, and leaves the admin alone", async () => {
+        const { stored, session } = await change({ password: "new_pw" }, "u1");
+
+        expect(stored.passwordChangedAt).toBeInstanceOf(Date);
+        expect(session.regenerate).not.toHaveBeenCalled();
+    });
+
+    it("keeps the admin signed in after changing their own", async () => {
+        const { stored, session } = await change({ password: "new_pw" }, "admin-1");
+
+        expect(session.passwordStamp).toBe(stored.passwordChangedAt.getTime());
+    });
+
+    it("signs nobody out over another change", async () => {
+        const { stored, session } = await change({ name: "Budi S." }, "u1");
+
+        expect(stored).toEqual({ passwordChangedAt: undefined });
+        expect(session.regenerate).not.toHaveBeenCalled();
+    });
+  });
+
+  // The last admin who locks themselves out leaves nobody to undo it.
+  describe("an admin's own account", () => {
+    const me = () => ({
+        id: "abc123", name: "Admin", role: "admin", status: "active",
+        save: jest.fn(), deleteOne: jest.fn(), toObject: () => ({})
+    });
+    const ask = async (action: any, userId: string, body = {}) => {
+        const account = me();
+        UserMock.findById.mockResolvedValue(account);
+        const res = buildRes();
+        const next = jest.fn();
+        await action(
+            { params: { userId }, body, user: { id: "abc123", role: "admin" } },
+            res,
+            next
+        );
+        return { account, res, next };
+    };
+
+    // The database reads "ABC123" and "abc123" as the same id.
+    it.each(["abc123", "ABC123"])("cannot be deleted by themselves (%s)", async (id) => {
+        const { account, next } = await ask(deleteUser, id);
+
+        expect(next.mock.calls[0][0]).toMatchObject({
+            code: 409, message: "You can't delete your own account."
+        });
+        expect(startSessionMock).not.toHaveBeenCalled();
+        expect(account.deleteOne).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ["suspended", { status: "suspended", name: "X" }, "You can't suspend your own account."],
+        ["demoted", { role: "user", name: "X" }, "You can't remove your own admin role."]
+    ])("cannot be %s by themselves, and nothing else is saved", async (_what, body, message) => {
+        const { account, next } = await ask(updateUser, "ABC123", body);
+
+        expect(next.mock.calls[0][0]).toMatchObject({ code: 409, message });
+        expect(account.name).toBe("Admin");
+        expect(account.save).not.toHaveBeenCalled();
+    });
+
+    // The edit form always sends role and status along with the name.
+    it("can still be renamed by themselves", async () => {
+        const { account, res } = await ask(updateUser, "abc123", {
+            name: "Nama Baru", role: "admin", status: "active"
+        });
+
+        expect(account.name).toBe("Nama Baru");
+        expect(res.status).toHaveBeenCalledWith(200);
+    });
+  });
+
   describe("deleteUser", () => {
     it("returns 404 if user not found", async () => {
         const req = { params: { userId: "u1" } };

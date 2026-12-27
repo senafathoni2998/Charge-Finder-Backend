@@ -1,4 +1,5 @@
 import { fileUpload } from "../middleware/fileUpload";
+import { emailField } from "./validators";
 
 const express = require("express");
 const { check, param } = require("express-validator");
@@ -15,7 +16,7 @@ router.post(
   adminMiddleware,
   [
     check("name").not().isEmpty(),
-    check("email").normalizeEmail().isEmail(),
+    emailField(),
     check("password").isLength({ min: 6 }),
     check("region").optional().not().isEmpty(),
     check("role").optional().isIn(["admin", "user"]),
@@ -31,7 +32,7 @@ router.patch(
     param("userId").not().isEmpty(),
     check("name").optional().not().isEmpty(),
     check("region").optional().not().isEmpty(),
-    check("email").optional().normalizeEmail().isEmail(),
+    emailField().optional(),
     check("role").optional().isIn(["admin", "user"]),
     check("status").optional().isIn(["active", "suspended"]),
     check("password").optional().isLength({ min: 6 }),

@@ -2,6 +2,7 @@ import type { Request, Response, NextFunction } from "express";
 import HttpError from "../models/http-error";
 
 import User from "../models/user";
+import { keepSignedIn } from "../services/account-session";
 import { fetchChargingHistoryForUser } from "../services/charging-history-service";
 import {
   deletePublicImageFile,
@@ -152,6 +153,7 @@ const passwordUpdate = async (
   // Update user's password field with the new hashed password
   // We replace the old hash with the new hash
   user.password = hashedNewPassword;
+  user.passwordChangedAt = new Date();
 
   try {
     // Save updated user document to MongoDB
@@ -164,6 +166,9 @@ const passwordUpdate = async (
       new HttpError("Password update failed, please try again.", 500)
     );
   }
+
+  // Every session of this account just stopped counting, this one included.
+  await keepSignedIn(req, user);
 
   // Send success response
   // Status 200 = OK, password has been successfully changed

@@ -6,7 +6,7 @@
  * map shows is fiction. Check-ins are the crowdsourced correction, and the score
  * below is how many of them add up to an answer.
  *
- * The two properties that make this different from the star rating:
+ * The three properties that make this different from the star rating:
  *
  * 1. **It decays.** A review from six months ago is still a valid opinion; a
  *    check-in from six months ago says nothing about whether the charger works
@@ -15,6 +15,8 @@
  *    check-ins looks authoritative and is noise, and a wrong confident answer
  *    sends someone to a charger that does not work. Below MIN_CONFIDENT_SAMPLES
  *    the caller is told the count and nothing else.
+ * 3. **It counts people, not reports.** Only someone's latest report has a say, so
+ *    no single driver can carry a score, or sink one.
  */
 
 export const CHECK_IN_OUTCOMES = [
@@ -47,13 +49,15 @@ const OUTCOME_SCORE: Record<CheckInOutcome, number> = {
 // enough that last month's reports cannot outvote this morning's.
 export const TRUST_HALF_LIFE_MS = 7 * 24 * 60 * 60 * 1000;
 
-// Below this many effective samples the score is withheld rather than shown.
+// Below this many different people the score is withheld rather than shown.
 export const MIN_CONFIDENT_SAMPLES = 4;
 
 // Reports older than this contribute nothing worth the arithmetic (weight < 1%).
 export const TRUST_WINDOW_MS = 60 * 24 * 60 * 60 * 1000;
 
 export type TrustInput = {
+  /** Who reported. Compared as text, so an ObjectId and its string are the same. */
+  user: unknown;
   outcome: CheckInOutcome;
   createdAt: Date | string | number;
 };
@@ -61,9 +65,9 @@ export type TrustInput = {
 export type TrustResult = {
   /** 0–100, or null when there is not enough evidence to answer. */
   score: number | null;
-  /** Raw number of check-ins considered. */
+  /** How many people the score is based on. */
   sampleCount: number;
-  /** Sum of recency weights — what actually decides confidence. */
+  /** Sum of their recency weights. */
   effectiveSamples: number;
   confident: boolean;
 };
@@ -82,28 +86,38 @@ export const computeTrust = (
   checkIns: TrustInput[],
   now: number = Date.now(),
 ): TrustResult => {
+  const latest = new Map<
+    string,
+    { reportedAt: number; weight: number; outcomeScore: number }
+  >();
+
+  for (const { user, outcome, createdAt } of checkIns) {
+    const weight = weightFor(createdAt, now);
+    const outcomeScore = OUTCOME_SCORE[outcome];
+    if (weight <= 0 || outcomeScore === undefined) continue;
+
+    const person = String(user);
+    const reportedAt = new Date(createdAt).getTime();
+    if (reportedAt > (latest.get(person)?.reportedAt ?? -Infinity)) {
+      latest.set(person, { reportedAt, weight, outcomeScore });
+    }
+  }
+
   let weightedScore = 0;
   let effectiveSamples = 0;
-  let sampleCount = 0;
-
-  for (const checkIn of checkIns) {
-    const weight = weightFor(checkIn.createdAt, now);
-    if (weight <= 0) continue;
-    const outcomeScore = OUTCOME_SCORE[checkIn.outcome];
-    if (outcomeScore === undefined) continue;
-
-    sampleCount += 1;
+  for (const { weight, outcomeScore } of latest.values()) {
     effectiveSamples += weight;
     weightedScore += weight * outcomeScore;
   }
 
-  const confident = effectiveSamples >= MIN_CONFIDENT_SAMPLES;
+  const sampleCount = latest.size;
+  const confident = sampleCount >= MIN_CONFIDENT_SAMPLES;
 
   return {
     // Withheld, not defaulted to 0 or 50: a made-up number is indistinguishable
     // from a measured one once it reaches the UI.
     score:
-      confident && effectiveSamples > 0
+      confident
         ? Math.round((weightedScore / effectiveSamples) * 100)
         : null,
     sampleCount,

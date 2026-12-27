@@ -6,6 +6,9 @@ const userSchema = new Schema({
   region: { type: String },
   email: { type: String, required: true, unique: true },
   password: { type: String, required: true, minlength: 6 },
+  // Set on every password change, and left empty until the first one. A session
+  // carries a copy, so changing the password signs every other device out.
+  passwordChangedAt: { type: Date },
   role: { type: String, enum: ["admin", "user"], default: "user" },
   // The admin UI has had a suspend/activate control since before this field
   // existed: it PATCHed a `status` the controller never read and the schema did

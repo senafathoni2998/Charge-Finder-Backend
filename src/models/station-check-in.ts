@@ -7,11 +7,12 @@ import { CHECK_IN_OUTCOMES } from "../services/station-trust";
  *
  * Modelled on StationReview, with two deliberate differences:
  *
- * 1. **No unique index on {station, user}.** A review is one opinion per person
- *    forever; a check-in is an EVENT, and the same driver visiting weekly should
- *    produce a week's worth of evidence. Abuse is bounded by a per-user-per-window
- *    rate limit in the controller instead, which is a product rule rather than a
- *    data-integrity one.
+ * 1. **One per person per DAY, not one per person forever.** A review is an
+ *    opinion; a check-in is an event, and a driver who comes every week should
+ *    leave a trace every week. Within a day the later report replaces the earlier
+ *    one: what they found this afternoon is the correction of this morning. The
+ *    index below enforces it, because a check in the controller let simultaneous
+ *    reports through.
  *
  * 2. **Eligibility is proximity, not a completed session.** Reviews gate on
  *    hasCompletedChargingAtStation. Doing that here would exclude precisely the
@@ -22,6 +23,9 @@ const stationCheckInSchema = new Schema(
   {
     user: { type: Types.ObjectId, ref: "User", required: true },
     station: { type: Types.ObjectId, ref: "Station", required: true },
+    // The date in Jakarta, "2026-12-26". Reports from before this field do not have
+    // it; they are only ever read.
+    day: { type: String, required: true },
     connectorType: { type: String, enum: ["CCS2", "Type2", "CHAdeMO"] },
     outcome: { type: String, enum: CHECK_IN_OUTCOMES, required: true },
     note: { type: String, maxlength: 500, trim: true },
@@ -37,7 +41,11 @@ const stationCheckInSchema = new Schema(
 
 // Hot path: recompute a station's trust score from its recent check-ins.
 stationCheckInSchema.index({ station: 1, createdAt: -1 });
-// Hot path: the per-user-per-station rate limit.
-stationCheckInSchema.index({ station: 1, user: 1, createdAt: -1 });
+// One report per person per day. Reports from before `day` are left out, otherwise
+// two of them from the same person would keep this index from being built.
+stationCheckInSchema.index(
+  { station: 1, user: 1, day: 1 },
+  { unique: true, partialFilterExpression: { day: { $exists: true } } }
+);
 
 export default model("StationCheckIn", stationCheckInSchema);

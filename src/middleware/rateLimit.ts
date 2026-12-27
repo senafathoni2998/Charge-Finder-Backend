@@ -32,16 +32,17 @@ type RateLimitOptions = {
 const resolveClientKey = (req: Request) => {
   const userId = req.user?.id ?? req.session?.user?.id;
   if (userId) {
-    return `user:${userId}`;
+    // Nobody has asked the database yet whether this session still counts. Devices
+    // that a password change signed out carry another stamp, so whatever they keep
+    // sending does not use up what the owner may do.
+    return `user:${userId}:${req.session?.passwordStamp ?? 0}`;
   }
 
   // req.ip, not the raw header. Express already derives req.ip from the proxy
   // chain according to `trust proxy` (set in app.ts). Reading X-Forwarded-For
   // directly took its LEFTMOST entry — and since proxies APPEND to the right,
   // that entry is entirely caller-supplied. A single header therefore minted a
-  // fresh counter per request, which defeated exactly the two limiters that
-  // matter: login brute-force and signup flooding, neither of which carries a
-  // session and so neither of which gets the `user:` key above.
+  // fresh counter per request, which defeated the limiters that matter most.
   return `ip:${req.ip || "unknown"}`;
 };
 

@@ -1,0 +1,154 @@
+import { validationResult } from "express-validator";
+
+// The real validators run here; only what comes after them is replaced.
+const mockControllers = () => new Proxy({}, { get: () => jest.fn() });
+jest.mock("../../controllers/admin-controllers", () => mockControllers());
+jest.mock("../../controllers/auth-controllers", () => mockControllers());
+jest.mock("../../controllers/reservation-controllers", () => mockControllers());
+jest.mock("../../controllers/station-controllers", () => mockControllers());
+jest.mock("../../controllers/trip-controllers", () => mockControllers());
+jest.mock("../../controllers/vehicle-controllers", () => mockControllers());
+jest.mock("../../middleware/authMiddleware", () => ({
+  adminMiddleware: jest.fn(),
+  authMiddleware: jest.fn(),
+}));
+jest.mock("../../middleware/fileUpload", () => ({
+  fileUpload: { single: () => jest.fn() },
+}));
+jest.mock("../../middleware/rateLimit", () => ({
+  createRateLimitMiddleware: () => jest.fn(),
+}));
+
+const ROUTERS = {
+  admin: require("../admin-routes"),
+  auth: require("../auth-routes"),
+  reservations: require("../reservation-routes"),
+  stations: require("../station-routes"),
+  trips: require("../trip-routes"),
+  vehicles: require("../vehicle-routes"),
+};
+
+const ID = "507f1f77bcf86cd799439011";
+
+/** Runs every validator of one route, and answers whether this field is refused. */
+const refuses = async (
+  [method, router, path]: readonly [string, keyof typeof ROUTERS, string],
+  field: string,
+  value: unknown,
+) => {
+  const layer = ROUTERS[router].stack.find(
+    (entry: any) =>
+      entry.route?.path === path && entry.route.methods[method.toLowerCase()],
+  );
+  const req = { body: value === undefined ? {} : { [field]: value } };
+  for (const { handle } of layer.route.stack) {
+    if (typeof handle.run === "function") {
+      await handle.run(req);
+    }
+  }
+  return validationResult(req as never)
+    .array()
+    .some((error) => "path" in error && error.path === field);
+};
+
+const REQUIRED = [
+  ["POST", "reservations", "/", "stationId"],
+  ["GET", "reservations", "/availability", "stationId"],
+  ["GET", "reservations", "/station/:stationId", "stationId"],
+  ["GET", "reservations", "/:reservationId", "reservationId"],
+  ["DELETE", "reservations", "/:reservationId", "reservationId"],
+  ["PATCH", "stations", "/update-station", "stationId"],
+  ["DELETE", "stations", "/delete-station", "stationId"],
+  ["POST", "stations", "/request-ticket", "stationId"],
+  ["POST", "stations", "/start-charging", "stationId"],
+  ["PATCH", "stations", "/charging-progress", "stationId"],
+  ["POST", "stations", "/complete-charging", "stationId"],
+  ["POST", "stations", "/cancel-charging", "stationId"],
+  ["GET", "stations", "/:stationId/active-ticket", "stationId"],
+  ["GET", "stations", "/:stationId/quote", "stationId"],
+  ["POST", "stations", "/:stationId/check-ins", "stationId"],
+  ["POST", "stations", "/:stationId/reviews", "stationId"],
+  ["GET", "stations", "/:stationId/reviews/me", "stationId"],
+  ["DELETE", "stations", "/:stationId/reviews", "stationId"],
+  ["DELETE", "stations", "/:stationId/reviews/:reviewId", "reviewId"],
+  ["GET", "trips", "/:tripId", "tripId"],
+  ["DELETE", "trips", "/:tripId", "tripId"],
+  ["PATCH", "vehicles", "/update-vehicle", "vehicleId"],
+  ["PATCH", "vehicles", "/set-active-vehicle", "vehicleId"],
+  ["DELETE", "vehicles", "/delete-vehicle", "vehicleId"],
+  ["GET", "vehicles", "/:vehicleId", "vehicleId"],
+] as const;
+
+const OPTIONAL = [
+  ["POST", "reservations", "/", "vehicleId"],
+  ["POST", "stations", "/request-ticket", "vehicleId"],
+  ["POST", "stations", "/start-charging", "vehicleId"],
+  ["POST", "trips", "/plan", "vehicleId"],
+  ["POST", "trips", "/", "vehicleId"],
+] as const;
+
+describe("ids in requests", () => {
+  describe.each([...REQUIRED, ...OPTIONAL])(
+    "%s /%s%s, %s",
+    (method, router, path, field) => {
+      const route = [method, router, path] as const;
+
+      // "Not empty" let an operator through, and the database read it as "any
+      // station": a ticket was sold for a station nobody had picked.
+      it.each([
+        ["a database operator", { $ne: null }],
+        // The validator looks inside a list, so a list of good ids passed too.
+        ["a list with an id in it", [ID]],
+        ["an empty list", []],
+        ["a word", "abc"],
+        // Twelve characters are an id to Mongoose, but never one of ours.
+        ["twelve letters", "abcdefghijkl"],
+        ["nothing between the quotes", ""],
+      ])("refuses %s", async (_what, value) => {
+        expect(await refuses(route, field, value)).toBe(true);
+      });
+
+      it("accepts an id", async () => {
+        expect(await refuses(route, field, ID)).toBe(false);
+      });
+    },
+  );
+
+  it.each(REQUIRED)("%s /%s%s needs %s", async (method, router, path, field) => {
+    expect(await refuses([method, router, path], field, undefined)).toBe(true);
+  });
+
+  it.each(OPTIONAL)("%s /%s%s works without %s", async (method, router, path, field) => {
+    expect(await refuses([method, router, path], field, undefined)).toBe(false);
+  });
+});
+
+describe("email addresses in requests", () => {
+  describe.each([
+    ["POST", "auth", "/login"],
+    ["POST", "auth", "/signup"],
+    ["POST", "auth", "/admin/signup"],
+    ["POST", "admin", "/users"],
+    ["PATCH", "admin", "/users/:userId"],
+  ] as const)("%s /%s%s", (...route) => {
+    // The database reads a list as "one of these", so someone could sign in with it
+    // while the limit on guesses, which only knows text, did not count them.
+    it.each([
+      ["a list with an address in it", ["budi@example.com"]],
+      ["a database operator", { $ne: null }],
+      ["a word", "budi"],
+    ])("refuses %s", async (_what, value) => {
+      expect(await refuses(route, "email", value)).toBe(true);
+    });
+
+    it("accepts an address", async () => {
+      expect(await refuses(route, "email", "budi@example.com")).toBe(false);
+    });
+  });
+
+  it("does not need one to change something else about a user", async () => {
+    expect(
+      await refuses(["PATCH", "admin", "/users/:userId"], "email", undefined),
+    ).toBe(false);
+  });
+});

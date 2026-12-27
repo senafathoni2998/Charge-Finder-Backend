@@ -323,6 +323,51 @@ describe("station-read controllers", () => {
     );
   });
 
+  // Where someone is charging is where they are. A session from before a password
+  // change, or of a suspended account, still names its user; only optionalAuth
+  // knows whether it counts.
+  describe("a visitor whose session was not accepted", () => {
+    const session = { user: { id: "user-1" } };
+
+    it("is a guest on the station list", async () => {
+      (Station.find as unknown as jest.Mock).mockReturnValue({
+        select: jest.fn().mockReturnThis(),
+        sort: jest.fn().mockReturnThis(),
+        limit: jest.fn().mockReturnThis(),
+        lean: jest.fn().mockResolvedValue([]),
+        then: (done: (rows: unknown[]) => void) => done([]),
+      });
+      const res = buildRes();
+
+      await getStations({ query: {}, session } as any, res as any, jest.fn());
+
+      expect(ChargingTicket.find).not.toHaveBeenCalled();
+      expect(cacheControlOf(res)).toContain("public");
+    });
+
+    it("is a guest on the station page", async () => {
+      (validationResult as unknown as jest.Mock).mockReturnValue({
+        isEmpty: () => true,
+      });
+      (mongoose.Types.ObjectId.isValid as unknown as jest.Mock).mockReturnValue(true);
+      (Station.findById as unknown as jest.Mock).mockResolvedValue({
+        toObject: () => ({ id: "station-1" }),
+      });
+      const res = buildRes();
+
+      await getStationById(
+        { params: { stationId: "station-1" }, session } as any,
+        res as any,
+        jest.fn()
+      );
+
+      expect(ChargingTicket.findOne).not.toHaveBeenCalled();
+      expect(res.json).toHaveBeenCalledWith({
+        station: { id: "station-1", isChargingHere: false },
+      });
+    });
+  });
+
   describe("getStationAvailability", () => {
     it("rejects an invalid station id with 422 without a DB read", async () => {
       isValidMock.mockReturnValue(false);

@@ -310,6 +310,28 @@ describe("rateLimit middleware", () => {
       );
     });
 
+    // The limiter runs before anyone has asked the database, so it also counts for
+    // sessions that no longer speak for the account. A device that a password change
+    // had signed out could use up everything its owner was still allowed to do.
+    it("counts a session from before a password change apart from the owner's", async () => {
+      mockIncr.mockResolvedValue(1);
+      mockPExpire.mockResolvedValue(true);
+      const middleware = createRateLimitMiddleware();
+      const keyFor = async (passwordStamp?: number) => {
+        const req = buildReq({ session: { user: { id: "u1" }, passwordStamp } });
+        await middleware(req as any, buildRes() as any, jest.fn());
+        return mockIncr.mock.lastCall?.[0];
+      };
+
+      const owner = await keyFor(2000);
+
+      expect(await keyFor(1000)).not.toBe(owner);
+      // The owner's devices do share one allowance.
+      expect(await keyFor(2000)).toBe(owner);
+      // A session from before there were stamps is as good as one marked 0.
+      expect(await keyFor(undefined)).toBe(await keyFor(0));
+    });
+
     it("uses IP address for anonymous users", async () => {
       mockIncr.mockResolvedValue(1);
       mockPExpire.mockResolvedValue(true);

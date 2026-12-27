@@ -2,6 +2,7 @@ import type { Request, Response, NextFunction } from "express";
 import HttpError from "../models/http-error";
 
 import User from "../models/user";
+import { checkAccount, startSession } from "../services/account-session";
 import { getPublicImagePathFromFile } from "../utils/image-paths";
 import { config } from "../config";
 
@@ -95,23 +96,15 @@ const signup = async (req: Request, res: Response, next: NextFunction) => {
   const userData = { ...userWithoutPassword, token };
 
   // Create session for the new user
-  req.session.regenerate((err) => {
-    if (err) return res.status(500).json({ message: "Session error" });
+  try {
+    await startSession(req, newUser);
+  } catch (err) {
+    return next(new HttpError("Session error", 500));
+  }
 
-    req.session.user = {
-      id: newUser.id,
-      username: newUser.name,
-      role: newUser.role ?? "user",
-    };
-
-    res
-      .status(201)
-      .json({ message: "User created successfully!", user: userData });
-  });
-
-  //   res
-  //     .status(201)
-  //     .json({ message: "User created successfully!", user: userData });
+  res
+    .status(201)
+    .json({ message: "User created successfully!", user: userData });
 };
 
 /**
@@ -244,6 +237,11 @@ const login = async (req: Request, res: Response, next: NextFunction) => {
     );
   }
 
+  // Only after the password matched: anyone could otherwise look up who is suspended.
+  if (identifiedUser.status === "suspended") {
+    return next(new HttpError("This account is suspended.", 403));
+  }
+
   // Generate JWT token for authenticated session
   let token;
   try {
@@ -268,28 +266,16 @@ const login = async (req: Request, res: Response, next: NextFunction) => {
 
   const userData = { id: identifiedUser.id, ...userWithoutPassword, token };
 
-  // Regenerate session for security and store user info
-  req.session.regenerate((err) => {
-    if (err) return res.status(500).json({ message: "Session error" });
+  try {
+    await startSession(req, identifiedUser);
+  } catch (err) {
+    return next(new HttpError("Session error", 500));
+  }
 
-    req.session.user = {
-      id: userData.id,
-      username: userData.name,
-      role: identifiedUser.role ?? "user",
-    };
-
-    req.session.save((err) => {
-      if (err) return next(new HttpError("Session save error", 500));
-
-      return res.status(200).json({
-        message: "Logged in successfully!",
-        user: userData,
-      });
-    });
+  res.status(200).json({
+    message: "Logged in successfully!",
+    user: userData,
   });
-
-  //* Respond with success message and user data (without password)
-  // res.status(200).json({ message: "Logged in successfully!", user: userData });
 };
 
 /**
@@ -317,12 +303,18 @@ const logout = async (req: Request, res: Response, next: NextFunction) => {
  * @returns JSON response with session ID, user info, and login status
  * @note Used by frontend to restore authentication state on page reload
  */
-const getSession = (req: Request, res: Response) => {
-  const sessionUser = req.session?.user ?? null;
+const getSession = async (req: Request, res: Response) => {
+  const check = await checkAccount(req.session);
+
+  // Not knowing is not the same as being signed out.
+  if (!check.ok && check.status === 503) {
+    return res.status(503).json({ message: check.message });
+  }
+
   res.status(200).json({
     sessionId: req.sessionID,
-    user: sessionUser,
-    isLoggedIn: Boolean(sessionUser),
+    user: check.ok ? check.user : null,
+    isLoggedIn: check.ok,
   });
 };
 

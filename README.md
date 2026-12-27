@@ -159,7 +159,7 @@ node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 
 | Name | Required? | Description | Default |
 |---|---|---|---|
-| `CORS_ORIGINS` | No | Comma-separated allowed origins | — |
+| `CORS_ORIGINS` | In production | Comma-separated addresses the app is served from. A browser on any other site can neither read answers nor make changes. List the API's own address too if the app is served from there | — |
 | `CORS_ORIGIN` | No | Single additional allowed origin (appended) | — |
 
 > `localhost`/`127.0.0.1` on ports `3000` and `5173` are always allowed for local dev.
@@ -170,8 +170,8 @@ node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 |---|---|---|---|
 | `RATE_LIMIT_WINDOW_MS` | No | General rate-limit window (ms) | `60000` |
 | `RATE_LIMIT_MAX` | No | General max requests per window per route | `60` |
-| `SIGNUP_RATE_LIMIT_WINDOW_MS` | No | Signup rate-limit window (ms) | `3600000` |
-| `SIGNUP_RATE_LIMIT_MAX` | No | Signup max requests per window | `5` |
+| `SIGNUP_RATE_LIMIT_WINDOW_MS` | No | Window (ms) for signups and for login attempts | `3600000` |
+| `SIGNUP_RATE_LIMIT_MAX` | No | Max signups per IP address, and max login attempts per account, per window | `5` |
 
 **Feature flags & defaults**
 
@@ -229,11 +229,11 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
-| POST | `/api/auth/login` | public | Verify credentials, regenerate session, return user + JWT |
+| POST | `/api/auth/login` | public | Verify credentials, regenerate session, return user + JWT; 403 if the account is suspended |
 | POST | `/api/auth/signup` | public | Register a `user` (multipart, optional `image`); extra signup rate limit; 503 if signup disabled |
 | POST | `/api/auth/admin/signup` | admin | Create a new **admin** account (no session/token issued) |
 | POST | `/api/auth/logout` | public | Destroy session and clear the `sid` cookie |
-| GET | `/api/auth/session` | public | Return `{ sessionId, user, isLoggedIn }` to restore auth state |
+| GET | `/api/auth/session` | public | Return `{ sessionId, user, isLoggedIn }` to restore auth state; a changed password ends every other session of the account; 503 if the account cannot be checked |
 
 ### Stations — `/api/stations`
 
@@ -310,7 +310,7 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 
 **Endpoint:** `ws(s)://<host>/ws/charging-progress?stationId=<id>`
 
-Authenticated during the HTTP upgrade using the same session middleware; requires a valid session user **and** a `stationId` query param, otherwise the handshake is rejected (`401` / close code `1008`). Each client is subscribed on the key `"<userId>:<stationId>"` and only receives its own ticket's updates for that station. The server does not act on inbound messages.
+Authenticated during the HTTP upgrade using the same session middleware; requires a valid session user **and** a `stationId` query param, otherwise the handshake is rejected (`401`, or `403` for a suspended account, `503` if the account cannot be checked). Each client is subscribed on the key `"<userId>:<stationId>"` and only receives its own ticket's updates for that station. The server does not act on inbound messages.
 
 **Server → client messages** (JSON):
 

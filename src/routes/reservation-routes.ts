@@ -1,6 +1,7 @@
 import express from "express";
 import { check } from "express-validator";
 import { adminMiddleware } from "../middleware/authMiddleware";
+import { idField } from "./validators";
 
 const router = express.Router();
 
@@ -10,11 +11,11 @@ const reservationControllers = require("../controllers/reservation-controllers")
 router.post(
   "/",
   [
-    check("stationId").not().isEmpty(),
+    idField("stationId"),
     check("connectorType").isIn(["CCS2", "Type2", "CHAdeMO"]),
     check("startTime").isISO8601().toDate(),
     check("endTime").isISO8601().toDate(),
-    check("vehicleId").optional().not().isEmpty(),
+    idField("vehicleId").optional(),
     check("notes").optional().isString().isLength({ max: 500 }),
   ],
   reservationControllers.createReservation
@@ -25,7 +26,7 @@ router.post(
 router.get(
   "/availability",
   [
-    check("stationId").not().isEmpty(),
+    idField("stationId"),
     check("connectorType").isIn(["CCS2", "Type2", "CHAdeMO"]),
     check("startTime").isISO8601().toDate(),
     check("endTime").isISO8601().toDate(),
@@ -40,21 +41,21 @@ router.get("/", reservationControllers.getMyReservations);
 router.get(
   "/station/:stationId",
   adminMiddleware,
-  [check("stationId").not().isEmpty()],
+  [idField("stationId")],
   reservationControllers.getStationReservations
 );
 
 // A single reservation (owner or admin).
 router.get(
   "/:reservationId",
-  [check("reservationId").not().isEmpty()],
+  [idField("reservationId")],
   reservationControllers.getReservationById
 );
 
 // Cancel a reservation (owner or admin).
 router.delete(
   "/:reservationId",
-  [check("reservationId").not().isEmpty()],
+  [idField("reservationId")],
   reservationControllers.cancelReservation
 );
 

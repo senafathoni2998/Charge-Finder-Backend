@@ -3,6 +3,7 @@ import {
   buildChargingProgressKey,
   broadcastChargingProgress,
   clearChargingProgressTimer,
+  countChargingProgressTimers,
   ensureChargingProgressTimer,
   shouldNotifyTargetReached,
 } from "../charging-progress";
@@ -33,9 +34,24 @@ jest.mock("../../services/charging-history-service", () => ({
   recordChargingHistory: jest.fn().mockResolvedValue({}),
 }));
 
+// Whoever asks the database hears that the account is suspended.
+jest.mock("../../models/user", () => ({
+  __esModule: true,
+  default: {
+    findById: jest.fn(() => ({
+      select: () => ({
+        lean: () => Promise.resolve({ role: "user", status: "suspended" }),
+      }),
+    })),
+  },
+}));
+
+jest.mock("../../logger", () => ({ logger: { warn: jest.fn() } }));
+
 // Access mocked modules
 const ChargingTicket = require("../../models/charging-ticket").default;
 const chargingService = require("../../services/charging-ticket-service");
+const { logger } = require("../../logger");
 
 describe("charging-progress", () => {
   beforeEach(() => {
@@ -399,6 +415,39 @@ describe("charging-progress", () => {
       );
     });
 
+    // Its owner can no longer press Stop, so a charge that did not end by itself would
+    // keep the port forever.
+    it("finishes a charge after its account was suspended, and lets go of the port", async () => {
+      const settle = async () => {
+        for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      };
+      const before = countChargingProgressTimers();
+      chargingService.buildChargingTicketPayload.mockResolvedValue({ progressPercent: 0 });
+      chargingService.calculateChargingProgressPercent.mockReturnValue(50);
+
+      ensureChargingProgressTimer({
+        _id: { toString: () => "ticket-suspended" },
+        user: "user-suspended",
+        station: "station-456",
+        startedAt: new Date(),
+        chargingStatus: "IN_PROGRESS",
+      });
+      await settle();
+      expect(chargingService.finalizeChargingTicket).not.toHaveBeenCalled();
+      expect(countChargingProgressTimers()).toBe(before + 1);
+
+      chargingService.calculateChargingProgressPercent.mockReturnValue(100);
+      jest.advanceTimersByTime(5000);
+      await settle();
+
+      // finalizeChargingTicket is what gives the port back.
+      expect(chargingService.finalizeChargingTicket).toHaveBeenCalledWith(
+        "ticket-suspended",
+        "user-suspended"
+      );
+      expect(countChargingProgressTimers()).toBe(before);
+    });
+
     it("clears timer when ticket not found in DB", async () => {
       const mockTicket = {
         _id: { toString: () => "ticket-notfound" },
@@ -449,6 +498,43 @@ describe("charging-progress", () => {
 
       // Should not throw, just exit early
       expect(chargingService.resolveChargingDurationMsFromSnapshot).not.toHaveBeenCalled();
+    });
+
+    // Nobody waits for the start of a timer, so an error that got out of it ended the
+    // whole process. The slot has to be free again too: the sweep that looks for charges
+    // without a timer passes over one that seems to have it.
+    it("gives a charge that could not start its timer another chance", async () => {
+      const mockTicket = {
+        _id: { toString: () => "ticket-retry" },
+        user: "user-123",
+        station: "station-456",
+        startedAt: new Date(),
+        chargingStatus: "IN_PROGRESS",
+      };
+      const settle = async () => {
+        for (let i = 0; i < 5; i += 1) await Promise.resolve();
+      };
+      const before = countChargingProgressTimers();
+      const failure = Promise.reject(new Error("over quota"));
+      failure.catch(() => {});
+      chargingService.buildChargingTicketPayload.mockReturnValueOnce(failure);
+
+      ensureChargingProgressTimer(mockTicket);
+      await settle();
+
+      expect(countChargingProgressTimers()).toBe(before);
+      expect(logger.warn).toHaveBeenCalledWith(
+        expect.objectContaining({ err: expect.any(Error), ticketId: "ticket-retry" }),
+        expect.any(String)
+      );
+
+      chargingService.buildChargingTicketPayload.mockResolvedValue({ progressPercent: 0 });
+      chargingService.calculateChargingProgressPercent.mockReturnValue(10);
+      ensureChargingProgressTimer(mockTicket);
+      await settle();
+
+      expect(countChargingProgressTimers()).toBe(before + 1);
+      clearChargingProgressTimer("ticket-retry");
     });
   });
 });

@@ -1,5 +1,4 @@
 import {
-  MIN_CONFIDENT_SAMPLES,
   TRUST_HALF_LIFE_MS,
   TRUST_WINDOW_MS,
   computeTrust,
@@ -9,7 +8,14 @@ import {
 const NOW = new Date("2026-08-12T10:00:00.000Z").getTime();
 const DAY = 24 * 60 * 60 * 1000;
 
-const at = (outcome: CheckInOutcome, ageMs: number) => ({
+// Every report comes from someone else, unless a test says who.
+let people = 0;
+const at = (
+  outcome: CheckInOutcome,
+  ageMs: number,
+  user = `person-${(people += 1)}`,
+) => ({
+  user,
   outcome,
   createdAt: new Date(NOW - ageMs),
 });
@@ -31,17 +37,17 @@ describe("computeTrust", () => {
   // A score from two check-ins looks exactly as authoritative as one from two
   // hundred, and a confident wrong answer sends someone to a charger that does
   // not work. Withholding is the honest output, not 0 or 50.
-  it("withholds the score below the confidence threshold", () => {
-    const result = computeTrust(fresh("WORKING", MIN_CONFIDENT_SAMPLES - 1), NOW);
+  it("withholds the score while only three people have reported", () => {
+    const result = computeTrust(fresh("WORKING", 3), NOW);
 
     expect(result.score).toBeNull();
     expect(result.confident).toBe(false);
     // The count is still exposed so the UI can say "not enough reports yet".
-    expect(result.sampleCount).toBe(MIN_CONFIDENT_SAMPLES - 1);
+    expect(result.sampleCount).toBe(3);
   });
 
-  it("answers once there is enough evidence", () => {
-    const result = computeTrust(fresh("WORKING", MIN_CONFIDENT_SAMPLES), NOW);
+  it("answers once a fourth person has", () => {
+    const result = computeTrust(fresh("WORKING", 4), NOW);
 
     expect(result.confident).toBe(true);
     expect(result.score).toBe(100);
@@ -117,15 +123,55 @@ describe("computeTrust", () => {
       expect(result.score).toBeNull();
     });
 
-    // Stale reports still count toward confidence in proportion to their weight,
-    // so an old-but-large history should not read as freshly confirmed.
-    it("needs more old reports than fresh ones to reach confidence", () => {
-      const threeOld = computeTrust(
-        Array.from({ length: 3 }, () => at("WORKING", 2 * TRUST_HALF_LIFE_MS)),
+    // The bar used to be the sum of the weights, so four people were never quite
+    // enough: a report that is one minute old already weighs less than one.
+    it("answers for four people, also when their reports are not brand new", () => {
+      const result = computeTrust(
+        Array.from({ length: 4 }, () => at("WORKING", 20 * DAY)),
         NOW
       );
 
-      expect(threeOld.confident).toBe(false);
+      expect(result.confident).toBe(true);
+      expect(result.score).toBe(100);
+    });
+  });
+
+  // One angry driver could file report after report and take a station's score to 0.
+  describe("one voice per person", () => {
+    it("counts someone once, however often they report", () => {
+      const result = computeTrust(
+        Array.from({ length: 12 }, (_, i) => at("BROKEN", i * DAY, "angry")),
+        NOW
+      );
+
+      expect(result.sampleCount).toBe(1);
+      expect(result.score).toBeNull();
+    });
+
+    it("listens to their latest report, in whatever order the reports arrive", () => {
+      const reports = [
+        at("BROKEN", 3 * DAY, "budi"),
+        at("WORKING", 0, "budi"),
+        at("BROKEN", DAY, "budi"),
+        ...fresh("WORKING", 3),
+      ];
+
+      expect(computeTrust(reports, NOW).score).toBe(100);
+      expect(computeTrust([...reports].reverse(), NOW).score).toBe(100);
+    });
+
+    // An id from the database is an object, and two objects are never equal.
+    it("recognises the same person by their id, not by the object holding it", () => {
+      const id = (value: string) => ({ toString: () => value });
+      const result = computeTrust(
+        [
+          { ...at("WORKING", 0), user: id("budi") },
+          { ...at("WORKING", DAY), user: id("budi") },
+        ],
+        NOW
+      );
+
+      expect(result.sampleCount).toBe(1);
     });
   });
 
@@ -133,7 +179,7 @@ describe("computeTrust", () => {
     it("ignores an unparseable timestamp rather than scoring it as fresh", () => {
       const result = computeTrust(
         [
-          { outcome: "WORKING", createdAt: "not-a-date" },
+          { ...at("WORKING", 0), createdAt: "not-a-date" },
           ...fresh("WORKING", 5),
         ],
         NOW
@@ -155,7 +201,7 @@ describe("computeTrust", () => {
     it("ignores an outcome outside the enum", () => {
       const result = computeTrust(
         [
-          { outcome: "NONSENSE" as CheckInOutcome, createdAt: new Date(NOW) },
+          at("NONSENSE" as CheckInOutcome, 0),
           ...fresh("WORKING", 5),
         ],
         NOW

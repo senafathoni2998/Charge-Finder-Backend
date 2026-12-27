@@ -6,7 +6,11 @@ jest.mock("../../models/user", () => ({
   default: { findById: (...args: any[]) => mockFindById(...args) },
 }));
 
-import { authMiddleware, adminMiddleware } from "../authMiddleware";
+import {
+  adminMiddleware,
+  authMiddleware,
+  optionalAuthMiddleware,
+} from "../authMiddleware";
 
 // authMiddleware now re-reads the account on each authenticated request. It is one
 // index-covered _id lookup, and it buys two things the session snapshot could not:
@@ -185,6 +189,59 @@ describe("authMiddleware", () => {
     });
   });
 
+  describe("a session from before the password was changed", () => {
+    it("is signed out", async () => {
+      mockFindById.mockReturnValue({
+        select: jest.fn().mockReturnValue({
+          lean: jest
+            .fn()
+            .mockResolvedValue({ role: "user", passwordChangedAt: new Date() }),
+        }),
+      });
+      const req = buildReq({
+        session: { user: { id: "u1", role: "user" }, passwordStamp: 0 },
+      });
+      const res = buildRes();
+      const next = jest.fn();
+
+      await authMiddleware(req as any, res as any, next);
+
+      expect(res.status).toHaveBeenCalledWith(401);
+      expect(next).not.toHaveBeenCalled();
+    });
+  });
+
+  // For pages that anyone may read, but that show a little more to their owner.
+  describe("optionalAuthMiddleware", () => {
+    const visit = async (session: unknown) => {
+      const req = buildReq({ session });
+      const res = buildRes();
+      const next = jest.fn();
+      await optionalAuthMiddleware(req as any, res as any, next);
+      expect(next).toHaveBeenCalledWith();
+      expect(res.status).not.toHaveBeenCalled();
+      return req.user;
+    };
+    const session = { user: { id: "u1", username: "Budi", role: "user" } };
+
+    it("knows someone who is signed in", async () => {
+      expect(await visit(session)).toEqual(session.user);
+    });
+
+    it("treats everyone else as a guest", async () => {
+      expect(await visit(undefined)).toBeUndefined();
+      expect(await visit({})).toBeUndefined();
+      mockUserLookup({ status: "suspended", role: "user" });
+      expect(await visit(session)).toBeUndefined();
+      mockUserLookup(null);
+      expect(await visit(session)).toBeUndefined();
+      mockFindById.mockImplementation(() => {
+        throw new Error("no connection");
+      });
+      expect(await visit(session)).toBeUndefined();
+    });
+  });
+
   describe("adminMiddleware", () => {
     it("calls next and skips authentication for OPTIONS requests", async () => {
       const req = buildReq({ method: "OPTIONS" });
@@ -197,7 +254,7 @@ describe("authMiddleware", () => {
       expect(res.status).not.toHaveBeenCalled();
     });
 
-    it("returns 401 if no user found in req.user or session.user", async () => {
+    it("returns 401 if authMiddleware did not find an account", async () => {
       const req = buildReq({
         method: "GET",
         session: {},
@@ -253,15 +310,13 @@ describe("authMiddleware", () => {
       expect(res.status).not.toHaveBeenCalled();
     });
 
-    it("uses session.user if req.user is not set", () => {
-      const adminUser = {
-        id: "admin-456",
-        username: "sessionadmin",
-        role: "admin" as const,
-      };
+    // The session says what someone was when they signed in. A suspended or demoted
+    // admin could still create admins, because this trusted it when authMiddleware
+    // had not run first.
+    it("does not take the word of the session for being an admin", () => {
       const req = buildReq({
         method: "GET",
-        session: { user: adminUser },
+        session: { user: { id: "admin-456", role: "admin" } },
         user: undefined,
       });
       const res = buildRes();
@@ -269,34 +324,8 @@ describe("authMiddleware", () => {
 
       adminMiddleware(req as any, res as any, next);
 
-      expect(req.user).toEqual(adminUser);
-      expect(next).toHaveBeenCalled();
-      expect(res.status).not.toHaveBeenCalled();
-    });
-
-    it("prefers req.user over session.user", () => {
-      const reqUser = {
-        id: "req-admin",
-        username: "reqadmin",
-        role: "admin" as const,
-      };
-      const sessionUser = {
-        id: "session-admin",
-        username: "sessionadmin",
-        role: "admin" as const,
-      };
-      const req = buildReq({
-        method: "GET",
-        user: reqUser,
-        session: { user: sessionUser },
-      });
-      const res = buildRes();
-      const next = jest.fn();
-
-      adminMiddleware(req as any, res as any, next);
-
-      expect(req.user).toEqual(reqUser);
-      expect(next).toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(401);
+      expect(next).not.toHaveBeenCalled();
     });
   });
 });

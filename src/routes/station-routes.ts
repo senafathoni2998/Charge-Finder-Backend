@@ -4,6 +4,7 @@ import { adminMiddleware } from "../middleware/authMiddleware";
 import { fileUpload } from "../middleware/fileUpload";
 import { normalizeStationBody } from "../middleware/normalizeStationBody";
 import { MAX_TICKET_KWH, MIN_TICKET_KWH } from "../services/payment/pricing";
+import { idField } from "./validators";
 
 const router = express.Router();
 
@@ -53,7 +54,7 @@ router.patch(
   fileUpload.single("featuredImage"),
   normalizeStationBody,
   [
-    check("stationId").not().isEmpty(),
+    idField("stationId"),
     check("name").optional().not().isEmpty(),
     check("lat").optional().not().isEmpty(),
     check("lng").optional().not().isEmpty(),
@@ -88,13 +89,13 @@ router.patch(
 router.post(
   "/request-ticket",
   [
-    check("stationId").not().isEmpty(),
+    idField("stationId"),
     check("connectorType").optional().isIn(["CCS2", "Type2", "CHAdeMO"]),
     check("chargingSpeed")
       .optional()
       .isIn(["NORMAL", "FAST", "ULTRA_FAST"]),
     check("ticketKwh").optional().isFloat({ min: 0 }).toFloat(),
-    check("vehicleId").optional().not().isEmpty(),
+    idField("vehicleId").optional(),
   ],
   stationControllers.requestChargingTicket
 );
@@ -102,9 +103,9 @@ router.post(
 router.post(
   "/start-charging",
   [
-    check("stationId").not().isEmpty(),
+    idField("stationId"),
     check("connectorType").optional().isIn(["CCS2", "Type2", "CHAdeMO"]),
-    check("vehicleId").optional().not().isEmpty(),
+    idField("vehicleId").optional(),
     check("notifyAtPercent").optional({ values: "falsy" }).isInt({ min: 1, max: 99 }),
   ],
   stationControllers.startCharging
@@ -113,7 +114,7 @@ router.post(
 router.patch(
   "/charging-progress",
   [
-    check("stationId").not().isEmpty(),
+    idField("stationId"),
     check("progressPercent").optional().isFloat({ min: 0, max: 100 }).toFloat(),
   ],
   stationControllers.updateChargingProgress
@@ -122,7 +123,7 @@ router.patch(
 router.post(
   "/complete-charging",
   [
-    check("stationId").not().isEmpty(),
+    idField("stationId"),
     check("cancel").optional().isBoolean().toBoolean(),
   ],
   stationControllers.completeCharging
@@ -130,13 +131,13 @@ router.post(
 
 router.post(
   "/cancel-charging",
-  [check("stationId").not().isEmpty()],
+  [idField("stationId")],
   stationControllers.cancelCharging
 );
 
 router.get(
   "/:stationId/active-ticket",
-  [check("stationId").not().isEmpty()],
+  [idField("stationId")],
   stationControllers.getActiveTicketForStation
 );
 
@@ -145,7 +146,7 @@ router.get(
 router.get(
   "/:stationId/quote",
   [
-    check("stationId").not().isEmpty(),
+    idField("stationId"),
     check("ticketKwh").isFloat({ min: MIN_TICKET_KWH, max: MAX_TICKET_KWH }),
     check("chargingSpeed").optional().isIn(["NORMAL", "FAST", "ULTRA_FAST"]),
   ],
@@ -159,7 +160,7 @@ router.get(
 router.post(
   "/:stationId/check-ins",
   [
-    check("stationId").not().isEmpty(),
+    idField("stationId"),
     check("outcome").isIn(["WORKING", "BROKEN", "OCCUPIED", "INACCESSIBLE"]),
     check("connectorType").optional().isIn(["CCS2", "Type2", "CHAdeMO"]),
     check("note").optional({ values: "null" }).isString().isLength({ max: 500 }),
@@ -179,7 +180,7 @@ router.post(
 router.post(
   "/:stationId/reviews",
   [
-    check("stationId").not().isEmpty(),
+    idField("stationId"),
     check("rating").isInt({ min: 1, max: 5 }).toInt(),
     check("comment").optional().isString().isLength({ max: 1000 }),
   ],
@@ -189,14 +190,14 @@ router.post(
 // Fetch the caller's own review for a station (or null).
 router.get(
   "/:stationId/reviews/me",
-  [check("stationId").not().isEmpty()],
+  [idField("stationId")],
   stationControllers.getMyStationReview
 );
 
 // Delete the caller's own review.
 router.delete(
   "/:stationId/reviews",
-  [check("stationId").not().isEmpty()],
+  [idField("stationId")],
   stationControllers.deleteMyStationReview
 );
 
@@ -204,14 +205,14 @@ router.delete(
 router.delete(
   "/:stationId/reviews/:reviewId",
   adminMiddleware,
-  [check("reviewId").not().isEmpty()],
+  [idField("reviewId")],
   stationControllers.adminDeleteStationReview
 );
 
 router.delete(
   "/delete-station",
   adminMiddleware,
-  [check("stationId").not().isEmpty()],
+  [idField("stationId")],
   stationControllers.deleteStation
 );
 

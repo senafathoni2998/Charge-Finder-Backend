@@ -7,6 +7,7 @@ import HttpError from "../models/http-error";
 import User from "../models/user";
 import Vehicle from "../models/vehicle";
 import ChargingTicket from "../models/charging-ticket";
+import { keepSignedIn } from "../services/account-session";
 import {
   deletePublicImageFile,
   getPublicImagePathFromFile,
@@ -128,6 +129,12 @@ const createUser = async (req: Request, res: Response, next: NextFunction) => {
   });
 };
 
+// An admin who removes themselves may be the last one, and then nobody is left to
+// undo it. Compares with the id from the database, because the address can spell
+// the same id in capitals.
+const isOwnAccount = (req: Pick<Request, "user">, user: { id: string }) =>
+  req.user !== undefined && req.user.id === user.id;
+
 /**
  * Updates an existing user's information
  * 
@@ -162,6 +169,14 @@ const updateUser = async (req: Request<{ userId: string }>, res: Response, next:
 
   if (!user) {
     return next(new HttpError("User not found.", 404));
+  }
+
+  const ownAccount = isOwnAccount(req, user);
+  if (ownAccount && status === "suspended") {
+    return next(new HttpError("You can't suspend your own account.", 409));
+  }
+  if (ownAccount && role === "user") {
+    return next(new HttpError("You can't remove your own admin role.", 409));
   }
 
   // If email is being changed, verify it's not already in use
@@ -216,6 +231,7 @@ const updateUser = async (req: Request<{ userId: string }>, res: Response, next:
   if (typeof password === "string") {
     try {
       user.password = await bcrypt.hash(password, 12);
+      user.passwordChangedAt = new Date();
     } catch (err) {
       return next(
         new HttpError("Updating user failed, please try again.", 500)
@@ -228,6 +244,10 @@ const updateUser = async (req: Request<{ userId: string }>, res: Response, next:
     await user.save();
   } catch (err) {
     return next(new HttpError("Updating user failed, please try again.", 500));
+  }
+
+  if (ownAccount && typeof password === "string") {
+    await keepSignedIn(req, user);
   }
 
   // Clean up old profile image if it was replaced
@@ -286,6 +306,10 @@ const deleteUser = async (req: Request<{ userId: string }>, res: Response, next:
 
   if (!user) {
     return next(new HttpError("User not found.", 404));
+  }
+
+  if (isOwnAccount(req, user)) {
+    return next(new HttpError("You can't delete your own account.", 409));
   }
 
   const imagePath = user.image;

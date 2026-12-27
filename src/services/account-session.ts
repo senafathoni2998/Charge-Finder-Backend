@@ -1,0 +1,125 @@
+import type { Request } from "express";
+import type { SessionData } from "express-session";
+
+import { logger } from "../logger";
+import User from "../models/user";
+
+type SessionUser = NonNullable<SessionData["user"]>;
+
+export type AccountCheck =
+  | { ok: true; user: SessionUser }
+  | { ok: false; status: 401 | 403 | 503; message: string };
+
+const SIGNED_OUT: AccountCheck = {
+  ok: false,
+  status: 401,
+  message: "Unauthorized",
+};
+
+/**
+ * Marks which password a session was started with.
+ *
+ * Only ever compared for equality, never for "older than". Someone who signs in
+ * with the old password while it is being changed gets a session that is newer
+ * than the change, and two servers do not agree on the time to the millisecond.
+ * An account whose password never changed is 0, and so is a session from before
+ * this field existed: it keeps working until the password does change.
+ */
+const stampOf = (passwordChangedAt?: Date | null) =>
+  passwordChangedAt ? passwordChangedAt.getTime() : 0;
+
+/**
+ * Decides whether a session still speaks for an account, by asking the database.
+ *
+ * Every way in uses this one check: the signed-in API, the public pages that show
+ * a little more to their owner, and the WebSocket, which no Express middleware
+ * ever sees. The cost is one _id lookup.
+ */
+export const checkAccount = async (
+  session?: Partial<SessionData> | null,
+): Promise<AccountCheck> => {
+  const sessionUser = session?.user;
+  if (!sessionUser) {
+    return SIGNED_OUT;
+  }
+
+  type AccountSnapshot = {
+    role?: "admin" | "user";
+    status?: string;
+    passwordChangedAt?: Date | null;
+  };
+  let account: AccountSnapshot | null;
+  try {
+    account = (await User.findById(sessionUser.id)
+      .select({ role: 1, status: 1, passwordChangedAt: 1 })
+      .lean()) as AccountSnapshot | null;
+  } catch (err) {
+    return { ok: false, status: 503, message: "Authentication check failed." };
+  }
+
+  if (
+    // The account was deleted while the cookie was still valid.
+    !account ||
+    stampOf(account.passwordChangedAt) !== (session.passwordStamp ?? 0)
+  ) {
+    return SIGNED_OUT;
+  }
+
+  if (account.status === "suspended") {
+    return { ok: false, status: 403, message: "This account is suspended." };
+  }
+
+  // Role comes from the database, not the login-time snapshot, so a demotion
+  // applies to the very next request.
+  return {
+    ok: true,
+    user: { ...sessionUser, role: account.role ?? sessionUser.role },
+  };
+};
+
+type SignedInAccount = {
+  id: string;
+  name: string;
+  role?: "admin" | "user" | null;
+  passwordChangedAt?: Date | null;
+};
+
+/** Signs an account in on this device, under a new session id. */
+export const startSession = async (
+  req: Pick<Request, "session">,
+  account: SignedInAccount,
+): Promise<void> => {
+  await new Promise<void>((resolve, reject) => {
+    req.session.regenerate((err) => (err ? reject(err) : resolve()));
+  });
+
+  req.session.user = {
+    id: account.id,
+    username: account.name,
+    role: account.role ?? "user",
+  };
+  req.session.passwordStamp = stampOf(account.passwordChangedAt);
+
+  await new Promise<void>((resolve, reject) => {
+    req.session.save((err) => (err ? reject(err) : resolve()));
+  });
+};
+
+/**
+ * Keeps the person who just changed their own password signed in on this device.
+ *
+ * The new session id also makes a stolen copy of the old cookie useless. The new
+ * password is already saved by now, so a session store that fails here costs one
+ * more sign-in. It must not turn the change into an error: "failed, try again"
+ * would send them back with a password that no longer works.
+ */
+export const keepSignedIn = async (
+  req: Pick<Request, "session">,
+  account: SignedInAccount,
+): Promise<void> => {
+  try {
+    await startSession(req, account);
+  } catch (err) {
+    logger.warn({ err }, "Password changed, but its new session was not saved");
+  }
+};

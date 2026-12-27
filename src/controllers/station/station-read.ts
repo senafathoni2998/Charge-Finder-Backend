@@ -193,7 +193,7 @@ const getStations = async (
   res: Response,
   next: NextFunction,
 ) => {
-  const sessionUserId = req.user?.id ?? req.session?.user?.id;
+  const sessionUserId = req.user?.id;
 
   const userLat = parseQueryNumber(req.query.lat);
   const userLng = parseQueryNumber(req.query.lng);
@@ -420,7 +420,7 @@ const getStationById = async (
   }
 
   const { stationId } = req.params;
-  const sessionUserId = req.user?.id ?? req.session?.user?.id;
+  const sessionUserId = req.user?.id;
 
   if (!mongoose.Types.ObjectId.isValid(stationId)) {
     return next(new HttpError("Invalid station id.", 422));

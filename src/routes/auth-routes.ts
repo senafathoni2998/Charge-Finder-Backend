@@ -1,10 +1,14 @@
 import { fileUpload } from "../middleware/fileUpload";
 import { createRateLimitMiddleware } from "../middleware/rateLimit";
 import { config } from "../config";
+import { emailField } from "./validators";
 
 const express = require("express");
 const { check } = require("express-validator");
-const { adminMiddleware } = require("../middleware/authMiddleware");
+const {
+  adminMiddleware,
+  authMiddleware,
+} = require("../middleware/authMiddleware");
 
 const router = express.Router();
 
@@ -18,6 +22,9 @@ const signupRateLimit = createRateLimitMiddleware({
   max: config.rateLimit.signupMax,
   keyPrefix: "signup",
   failClosed: true,
+  // By address, also for someone who is signed in. Signing up signs you in, so
+  // counting by account would give every new account a fresh allowance.
+  identityFrom: (req) => req.ip,
 });
 
 // Login was covered only by the global /api limiter, which keys on IP. That lets
@@ -34,11 +41,9 @@ const loginRateLimit = createRateLimitMiddleware({
 
 router.post(
   "/login",
+  // Before the limit, which has to count every spelling of one address together.
+  [emailField(), check("password").isLength({ min: 6 })],
   loginRateLimit,
-  [
-    check("email").normalizeEmail().isEmail(),
-    check("password").isLength({ min: 6 }),
-  ],
   authControllers.login
 );
 router.post(
@@ -47,7 +52,7 @@ router.post(
   fileUpload.single("image"),
   [
     check("name").not().isEmpty(),
-    check("email").normalizeEmail().isEmail(),
+    emailField(),
     check("password").isLength({ min: 6 }),
   ],
   authControllers.signup
@@ -55,11 +60,14 @@ router.post(
 
 router.post(
   "/admin/signup",
+  // This router sits above the global authMiddleware in app.ts, so the account has
+  // to be checked here.
+  authMiddleware,
   adminMiddleware,
   fileUpload.single("image"),
   [
     check("name").not().isEmpty(),
-    check("email").normalizeEmail().isEmail(),
+    emailField(),
     check("password").isLength({ min: 6 }),
   ],
   authControllers.createAdmin

@@ -1,0 +1,185 @@
+import type { Request } from "express";
+
+jest.mock("../../models/user", () => ({
+  __esModule: true,
+  default: { findById: jest.fn() },
+}));
+
+import User from "../../models/user";
+import { checkAccount, startSession } from "../account-session";
+
+const findById = User.findById as unknown as jest.Mock;
+
+const accountInDatabase = (account: unknown) => {
+  const select = jest.fn().mockReturnValue({
+    lean: jest.fn().mockResolvedValue(account),
+  });
+  findById.mockReturnValue({ select });
+  return select;
+};
+
+const CHANGED = new Date("2026-12-26T03:00:00.000Z");
+const user = { id: "u1", username: "Budi", role: "user" as const };
+
+beforeEach(() => findById.mockReset());
+
+describe("checkAccount", () => {
+  it("turns away a visitor without a session, without asking the database", async () => {
+    expect(await checkAccount(undefined)).toEqual({
+      ok: false,
+      status: 401,
+      message: "Unauthorized",
+    });
+    expect(await checkAccount({})).toMatchObject({ ok: false, status: 401 });
+    expect(findById).not.toHaveBeenCalled();
+  });
+
+  it("turns away a session whose account is gone", async () => {
+    accountInDatabase(null);
+
+    expect(await checkAccount({ user })).toMatchObject({
+      ok: false,
+      status: 401,
+    });
+  });
+
+  it("turns away a suspended account, and says why", async () => {
+    accountInDatabase({ role: "user", status: "suspended" });
+
+    expect(await checkAccount({ user })).toEqual({
+      ok: false,
+      status: 403,
+      message: "This account is suspended.",
+    });
+  });
+
+  it("does not call an unreachable database a signed-out person", async () => {
+    findById.mockImplementation(() => {
+      throw new Error("no connection");
+    });
+
+    expect(await checkAccount({ user })).toEqual({
+      ok: false,
+      status: 503,
+      message: "Authentication check failed.",
+    });
+  });
+
+  it("takes the role from the database, not from the day they signed in", async () => {
+    accountInDatabase({ role: "user", status: "active" });
+
+    expect(
+      await checkAccount({ user: { ...user, role: "admin" } }),
+    ).toEqual({ ok: true, user: { ...user, role: "user" } });
+  });
+
+  describe("after a password change", () => {
+    const select = () =>
+      accountInDatabase({ role: "user", passwordChangedAt: CHANGED });
+
+    it("reads when the password was changed", async () => {
+      const selected = select();
+      await checkAccount({ user, passwordStamp: CHANGED.getTime() });
+
+      expect(selected).toHaveBeenCalledWith(
+        expect.objectContaining({ passwordChangedAt: 1 }),
+      );
+    });
+
+    it("keeps a session that was started with the password of today", async () => {
+      select();
+
+      expect(
+        await checkAccount({ user, passwordStamp: CHANGED.getTime() }),
+      ).toMatchObject({ ok: true });
+    });
+
+    it("ends a session that was started with an earlier password", async () => {
+      select();
+
+      expect(
+        await checkAccount({ user, passwordStamp: CHANGED.getTime() - 1 }),
+      ).toEqual({ ok: false, status: 401, message: "Unauthorized" });
+    });
+
+    // Someone signing in with the OLD password while it is being changed ends up
+    // with a session that is newer than the change. The stamp is not a clock, so
+    // it does not matter which of the two finished last.
+    it("ends a session with an unknown stamp, even one from the future", async () => {
+      select();
+
+      expect(
+        await checkAccount({ user, passwordStamp: CHANGED.getTime() + 60_000 }),
+      ).toMatchObject({ ok: false, status: 401 });
+    });
+
+    it("ends a session from before stamps existed", async () => {
+      select();
+
+      expect(await checkAccount({ user })).toMatchObject({
+        ok: false,
+        status: 401,
+      });
+    });
+  });
+
+  it("keeps a session from before stamps existed while the password is the same", async () => {
+    accountInDatabase({ role: "user" });
+
+    expect(await checkAccount({ user })).toMatchObject({ ok: true });
+  });
+});
+
+describe("startSession", () => {
+  const request = (fail?: "regenerate" | "save") => {
+    const fresh: Record<string, unknown> = {
+      save: jest.fn((done: (err?: Error) => void) =>
+        done(fail === "save" ? new Error("redis") : undefined),
+      ),
+    };
+    const req = {
+      session: {
+        user: { id: "someone-else" },
+        regenerate: jest.fn((done: (err?: Error) => void) => {
+          if (fail === "regenerate") return done(new Error("redis"));
+          req.session = fresh as never;
+          done();
+        }),
+      },
+    } as unknown as Request;
+    return { req, fresh, old: req.session };
+  };
+
+  it("signs in under a new session id, stamped with the current password", async () => {
+    const { req, fresh, old } = request();
+
+    await startSession(req, {
+      id: "u1",
+      name: "Budi",
+      role: "admin",
+      passwordChangedAt: CHANGED,
+    });
+
+    expect(old.regenerate).toHaveBeenCalled();
+    expect(fresh.user).toEqual({ id: "u1", username: "Budi", role: "admin" });
+    expect(fresh.passwordStamp).toBe(CHANGED.getTime());
+    expect(fresh.save).toHaveBeenCalled();
+  });
+
+  it("makes a session that checkAccount accepts, also for a password never changed", async () => {
+    const { req, fresh } = request();
+    await startSession(req, { id: "u1", name: "Budi" });
+    accountInDatabase({ role: "user" });
+
+    expect(await checkAccount(fresh as never)).toMatchObject({ ok: true });
+  });
+
+  it.each(["regenerate", "save"] as const)(
+    "reports a session store that fails on %s",
+    async (step) => {
+      await expect(
+        startSession(request(step).req, { id: "u1", name: "Budi" }),
+      ).rejects.toThrow("redis");
+    },
+  );
+});

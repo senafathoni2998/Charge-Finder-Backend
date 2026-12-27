@@ -13,6 +13,7 @@ import {
   buildReviewPayload,
 } from "../../services/station-review-service";
 import { logger } from "../../logger";
+import { isDuplicateKeyError } from "../../utils/duplicate-key";
 
 // Pagination bounds for the reviews list (mirrors the bounded reads in station-read).
 const DEFAULT_REVIEW_LIMIT = 20;
@@ -36,9 +37,6 @@ const parseNonNegativeInt = (value: unknown): number | null => {
 const resolveSessionUserId = (
   req: Request & { user?: { id: string } }
 ): string | undefined => req.user?.id ?? req.session?.user?.id;
-
-const isDuplicateKeyError = (err: unknown): boolean =>
-  (err as { code?: number })?.code === 11000;
 
 // Re-derive the station's denormalized rating aggregates and drop its cache. This is a
 // best-effort side-effect of a review change: the review itself is already persisted,

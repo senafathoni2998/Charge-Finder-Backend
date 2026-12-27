@@ -1,5 +1,6 @@
 import type { IncomingMessage, Server as HttpServer } from "http";
 import type { RequestHandler } from "express";
+import type { SessionData } from "express-session";
 import { WebSocketServer, WebSocket } from "ws";
 
 import ChargingTicket from "../models/charging-ticket";
@@ -13,7 +14,9 @@ import {
   updateVehicleBatteryPercentage,
 } from "../services/charging-ticket-service";
 import { recordChargingHistory } from "../services/charging-history-service";
+import { checkAccount } from "../services/account-session";
 import { isAllowedOrigin } from "../utils/origins";
+import { logger } from "../logger";
 
 type SubscriberKey = string;
 
@@ -221,7 +224,7 @@ export const ensureChargingProgressTimer = (ticket: any) => {
   // process. Four call sites hit this on the happy path.
   chargingTimers.set(ticketId, null);
 
-  void (async () => {
+  (async () => {
     const startedAt = new Date(ticket.startedAt);
     const initialSnapshot = await buildChargingTicketPayload(ticket, {
       userId,
@@ -368,8 +371,21 @@ export const ensureChargingProgressTimer = (ticket: any) => {
     intervalId = setInterval(tick, CHARGING_PROGRESS_TICK_MS);
     chargingTimers.set(ticketId, intervalId);
     void tick();
-  })();
+  })().catch((err) => {
+    // Nobody waits for this, so an error that got any further would end the whole
+    // process. Without its claim the ticket gets a new try from the sweep in app.ts.
+    if (chargingTimers.get(ticketId) === null) {
+      chargingTimers.delete(ticketId);
+    }
+    logger.warn({ err, ticketId }, "Failed to start charging progress");
+  });
 };
+
+const HANDSHAKE_REFUSALS = {
+  401: "401 Unauthorized",
+  403: "403 Forbidden",
+  503: "503 Service Unavailable",
+} as const;
 
 const parseStationId = (request: IncomingMessage) => {
   const url = request.url ?? "";
@@ -412,6 +428,19 @@ export const initChargingProgressWebSocketServer = (
   activeWss = wss;
 
   server.on("upgrade", (request, socket, head) => {
+    // Node takes its own error handler off the socket for an upgrade, and ws only
+    // adds one in handleUpgrade. In between, a phone that loses its signal is an
+    // 'error' event that nobody listens to, and that ends the whole process.
+    const dropSocket = () => {
+      socket.destroy();
+    };
+    socket.on("error", dropSocket);
+
+    const refuse = (status: string) => {
+      socket.write(`HTTP/1.1 ${status}\r\n\r\n`);
+      socket.destroy();
+    };
+
     if (!request.url?.startsWith("/ws/charging-progress")) {
       socket.destroy();
       return;
@@ -428,8 +457,7 @@ export const initChargingProgressWebSocketServer = (
     // Checked before the session middleware so an unauthorized origin never costs
     // a session-store round-trip.
     if (!isAllowedOrigin(request.headers.origin)) {
-      socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
-      socket.destroy();
+      refuse("403 Forbidden");
       return;
     }
 
@@ -439,29 +467,36 @@ export const initChargingProgressWebSocketServer = (
       end: () => {},
     } as any;
 
-    sessionMiddleware(request as any, fakeRes, (err) => {
-      if (err) {
-        socket.write("HTTP/1.1 500 Internal Server Error\r\n\r\n");
-        socket.destroy();
+    const openSocket = async () => {
+      // authMiddleware never sees a handshake, so the account is checked here.
+      const check = await checkAccount(
+        (request as IncomingMessage & { session?: Partial<SessionData> }).session,
+      );
+      if (!check.ok) {
+        refuse(HANDSHAKE_REFUSALS[check.status]);
+        return;
+      }
+      if (!parseStationId(request)) {
+        refuse(HANDSHAKE_REFUSALS[401]);
         return;
       }
 
-      const user = parseSessionUser(request);
-      const stationId = parseStationId(request);
-
-      if (!user?.id || !stationId) {
-        socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
-        socket.destroy();
-        return;
-      }
-
+      socket.removeListener("error", dropSocket);
       wss.handleUpgrade(request, socket, head, (ws: WebSocket) => {
         wss.emit("connection", ws, request);
       });
+    };
+
+    sessionMiddleware(request as any, fakeRes, (err) => {
+      if (err) {
+        refuse("500 Internal Server Error");
+        return;
+      }
+      openSocket().catch(dropSocket);
     });
   });
 
-  wss.on("connection", async (ws: WebSocket, request: IncomingMessage) => {
+  const welcome = async (ws: WebSocket, request: IncomingMessage) => {
     const user = parseSessionUser(request);
     const stationId = parseStationId(request);
 
@@ -481,16 +516,11 @@ export const initChargingProgressWebSocketServer = (
       removeChargingProgressSubscriber(key, ws);
     });
 
-    let activeTicket = null;
-    try {
-      activeTicket = await ChargingTicket.findOne({
-        station: stationId,
-        user: user.id,
-        status: { $in: ["REQUESTED", "PAID"] },
-      }).sort({ createdAt: -1 });
-    } catch (err) {
-      // If the initial fetch fails, still keep the socket open for updates.
-    }
+    let activeTicket = await ChargingTicket.findOne({
+      station: stationId,
+      user: user.id,
+      status: { $in: ["REQUESTED", "PAID"] },
+    }).sort({ createdAt: -1 });
 
     if (
       activeTicket?.chargingStatus === "IN_PROGRESS" &&
@@ -578,5 +608,16 @@ export const initChargingProgressWebSocketServer = (
         })
       );
     }
+  };
+
+  wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
+    welcome(ws, request).catch((err) => {
+      // Nobody waits for this either. The socket stays open for later progress, but it
+      // is told nothing now: "no ticket" would be a guess.
+      logger.warn(
+        { err, stationId: parseStationId(request) },
+        "Failed to send the current ticket to a new socket"
+      );
+    });
   });
 };

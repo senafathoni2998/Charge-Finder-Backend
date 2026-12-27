@@ -4,16 +4,14 @@ import mongoose from "mongoose";
 
 import HttpError from "../../models/http-error";
 import Station from "../../models/station";
-import StationCheckIn from "../../models/station-check-in";
 import { invalidateStation } from "../../services/station-cache";
 import {
-  hasRecentCheckIn,
   isWithinCheckInRange,
   recomputeStationTrust,
+  saveCheckIn,
 } from "../../services/station-check-in-service";
 import { MIN_CONFIDENT_SAMPLES } from "../../services/station-trust";
 import { incrementCounter } from "../../observability/metrics";
-import { logger } from "../../logger";
 
 /**
  * Files a driver's report of what they found at a station.
@@ -69,23 +67,9 @@ const createStationCheckIn = async (
     );
   }
 
+  let saved;
   try {
-    if (await hasRecentCheckIn(sessionUserId, stationId)) {
-      // 429 rather than 403: this is a rate limit, not a permission problem, and
-      // the difference tells the client whether waiting will help.
-      return next(
-        new HttpError("You've already reported on this station recently.", 429),
-      );
-    }
-  } catch (err) {
-    // A failed cooldown read must not block a genuine report. Duplicate reports
-    // are self-limiting through the recency weighting; a lost fault report is not.
-    logger.warn({ err, stationId }, "Check-in cooldown check failed; allowing");
-  }
-
-  let checkIn;
-  try {
-    checkIn = await StationCheckIn.create({
+    saved = await saveCheckIn({
       user: sessionUserId,
       station: stationId,
       outcome,
@@ -96,18 +80,21 @@ const createStationCheckIn = async (
   } catch (err) {
     return next(new HttpError("Saving your report failed, please try again.", 500));
   }
+  const { checkIn, created } = saved;
 
-  incrementCounter(
-    "cf_station_check_ins_total",
-    1,
-    "Driver reports filed about real-world station condition",
-  );
+  if (created) {
+    incrementCounter(
+      "cf_station_check_ins_total",
+      1,
+      "Driver reports filed about real-world station condition",
+    );
+  }
 
   // The report is already saved, so neither of these may fail the request.
   const trust = await recomputeStationTrust(stationId);
   await invalidateStation(stationId).catch(() => {});
 
-  res.status(201).json({
+  res.status(created ? 201 : 200).json({
     message: "Thanks — that helps the next driver.",
     checkIn: {
       id: checkIn.id,

@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 
-import User from "../models/user";
+import { checkAccount } from "../services/account-session";
 
 /**
  * Authenticates the session AND re-checks the account behind it.
@@ -12,7 +12,7 @@ import User from "../models/user";
  *
  * The cost is one index-covered _id lookup per authenticated request. At this
  * scale that is negligible, and it is what makes revocation take effect now
- * rather than "eventually".
+ * rather than "eventually". The check itself lives in services/account-session.
  */
 export async function authMiddleware(
   req: Request,
@@ -23,37 +23,37 @@ export async function authMiddleware(
     return next();
   }
 
-  if (!req.session || !req.session.user) {
-    return res.status(401).json({ message: "Unauthorized" });
+  const check = await checkAccount(req.session);
+  if (!check.ok) {
+    return res.status(check.status).json({ message: check.message });
   }
 
-  const sessionUser = req.session.user;
-
-  type AccountSnapshot = { role?: "admin" | "user"; status?: string };
-  let account: AccountSnapshot | null = null;
-  try {
-    account = (await User.findById(sessionUser.id)
-      .select({ role: 1, status: 1 })
-      .lean()) as AccountSnapshot | null;
-  } catch (err) {
-    return res.status(503).json({ message: "Authentication check failed." });
-  }
-
-  if (!account) {
-    // The account was deleted while the cookie was still valid.
-    return res.status(401).json({ message: "Unauthorized" });
-  }
-
-  if (account.status === "suspended") {
-    return res.status(403).json({ message: "This account is suspended." });
-  }
-
-  // Role comes from the database, not the login-time snapshot, so a demotion
-  // applies to the very next request.
-  req.user = { ...sessionUser, role: account.role ?? sessionUser.role };
+  req.user = check.user;
   next();
 }
 
+/**
+ * For pages that anyone may read, but that show a little more to their owner.
+ *
+ * A session that no longer counts makes the visitor a guest instead of an error,
+ * and so does a database that cannot answer: showing less is always safe here.
+ */
+export async function optionalAuthMiddleware(
+  req: Request,
+  _res: Response,
+  next: NextFunction
+) {
+  const check = await checkAccount(req.session);
+  if (check.ok) {
+    req.user = check.user;
+  }
+  next();
+}
+
+/**
+ * Runs after authMiddleware, and believes only what that read from the database.
+ * The session still says "admin" for someone who was demoted this morning.
+ */
 export function adminMiddleware(
   req: Request,
   res: Response,
@@ -63,7 +63,7 @@ export function adminMiddleware(
     return next();
   }
 
-  const user = req.user ?? req.session?.user;
+  const { user } = req;
   if (!user) {
     return res.status(401).json({ message: "Unauthorized" });
   }
@@ -72,6 +72,5 @@ export function adminMiddleware(
     return res.status(403).json({ message: "Forbidden" });
   }
 
-  req.user = user;
   next();
 }
