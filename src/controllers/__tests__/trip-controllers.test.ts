@@ -169,6 +169,40 @@ describe("planTripHandler", () => {
     expect(params.minPowerKW).toBe(50);
   });
 
+  describe("when nobody knows how full the car is", () => {
+    const plan = async (body: Record<string, unknown>) => {
+      VehicleMock.findById.mockReturnValue(
+        lean({ owner: "u1", batteryCapacity: 60, connector_type: ["CCS2"] })
+      );
+      const next = jest.fn();
+      await planTripHandler(
+        { user: { id: "u1" }, body: planBody(body) } as any,
+        buildRes() as any,
+        next
+      );
+      return next.mock.calls[0]?.[0];
+    };
+
+    // It was taken to be full, so the plan could leave somebody stranded.
+    it("asks for the level instead of planning with a full battery", async () => {
+      expect(await plan({ vehicleId: VALID_VEHICLE })).toMatchObject({
+        code: 422,
+        message: "Enter your battery level to plan with this vehicle.",
+      });
+      expect(planTripMock).not.toHaveBeenCalled();
+    });
+
+    it("plans with the level that was given", async () => {
+      expect(await plan({ vehicleId: VALID_VEHICLE, startBatteryPercent: 35 })).toBeUndefined();
+      expect(planTripMock.mock.calls[0][0].startBatteryPercent).toBe(35);
+    });
+
+    it("plans with a full battery when no car was chosen", async () => {
+      expect(await plan({})).toBeUndefined();
+      expect(planTripMock.mock.calls[0][0].startBatteryPercent).toBe(100);
+    });
+  });
+
   it("200 with the plan on success", async () => {
     const res = buildRes();
     const next = jest.fn();

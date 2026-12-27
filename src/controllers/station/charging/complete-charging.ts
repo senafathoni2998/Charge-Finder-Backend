@@ -11,7 +11,9 @@ import {
 import {
   appendChargingBatteryPercentage,
   buildChargingTicketPayload,
+  calculateChargingProgressPercent,
   finalizeChargingTicket,
+  resolveChargingDurationMsForTicket,
 } from "../../../services/charging-ticket-service";
 import { cancelCharging } from "./cancel-charging";
 
@@ -63,6 +65,17 @@ const completeCharging = async (
     return next(new HttpError("Active charging session not found.", 404));
   }
 
+  // The clock decides, not whoever asks. The finished session is what allows a
+  // review of this station.
+  const progressPercent = calculateChargingProgressPercent(
+    ticket.startedAt,
+    Date.now(),
+    await resolveChargingDurationMsForTicket(ticket)
+  );
+  if (progressPercent < 100) {
+    return next(new HttpError("Charging is not finished yet.", 409));
+  }
+
   const completedAt = new Date();
   const completedPayload = await buildChargingTicketPayload(ticket, {
     userId: sessionUserId,
@@ -83,7 +96,7 @@ const completeCharging = async (
 
   try {
     // History + battery are written inside the finalize transaction.
-    await finalizeChargingTicket(ticket.id, sessionUserId, {
+    const ended = await finalizeChargingTicket(ticket.id, sessionUserId, {
       ticketSnapshot: ticketSnapshot,
       outcome: "COMPLETED",
       endedAt: completedAt,
@@ -93,6 +106,9 @@ const completeCharging = async (
           : null,
     });
     clearChargingProgressTimer(ticket.id);
+    if (!ended) {
+      return next(new HttpError("Active charging session not found.", 404));
+    }
   } catch (err) {
     return next(
       new HttpError("Completing charging failed, please try again.", 500)

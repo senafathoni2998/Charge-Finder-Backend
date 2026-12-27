@@ -17,6 +17,7 @@ jest.mock("../../models/charging-history", () => {
   }));
 
   (MockChargingHistory as any).find = jest.fn();
+  (MockChargingHistory as any).exists = jest.fn();
   (MockChargingHistory as any).mockSave = mockSave;
   (MockChargingHistory as any).mockToObject = mockToObject;
 
@@ -32,6 +33,7 @@ describe("charging-history-service", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     ChargingHistory.mockSave.mockResolvedValue(undefined);
+    ChargingHistory.exists.mockReturnValue({ session: async () => null });
     ChargingHistory.mockToObject.mockReturnValue({ id: "history-1" });
   });
 
@@ -122,14 +124,13 @@ describe("charging-history-service", () => {
       expect(result).toEqual({ id: "history-123", ticketId: "ticket-456" });
     });
 
-    it("handles duplicate key error (code 11000)", async () => {
-      const duplicateError = new Error("Duplicate key") as any;
-      duplicateError.code = 11000;
-      ChargingHistory.mockSave.mockRejectedValue(duplicateError);
+    it("writes nothing when that session already has its history", async () => {
+      ChargingHistory.exists.mockReturnValue({ session: async () => ({ _id: "h1" }) });
 
-      const result = await recordChargingHistory(validParams);
+      expect(await recordChargingHistory(validParams)).toBeNull();
 
-      expect(result).toBeNull();
+      expect(ChargingHistory.exists).toHaveBeenCalledWith({ ticketId: "ticket-456" });
+      expect(ChargingHistory.mockSave).not.toHaveBeenCalled();
     });
 
     it("throws other errors", async () => {

@@ -117,39 +117,54 @@ const adjustStationConnectorAvailability = async (
     return { ok: false, reason: "not_found" };
   }
 
-  // Use $elemMatch so the type filter, the availability guard, and the positional
-  // ($) update all bind to the SAME connector. With separate dotted conditions
-  // MongoDB can satisfy "some connector has the type" and "some (other) connector
-  // has ports", then decrement the wrong element below zero (overbooking).
-  const query: Record<string, unknown> = {
-    _id: stationId,
-    connectors: {
-      $elemMatch:
-        delta < 0
-          ? { type: connectorType, availablePorts: { $gt: 0 } }
-          : { type: connectorType },
-    },
-  };
-
   const options = session ? { session } : undefined;
   // Connector availability is real station data, so stamp lastUpdatedISO in the
   // same atomic update. Otherwise the "Updated Xm ago" UI reflects only the last
   // admin edit, never the start/complete/cancel-charging port changes that flow
   // through here — lastUpdatedISO is otherwise written only on the admin path.
-  const result = await Station.updateOne(
-    query,
-    {
-      $inc: { "connectors.$.availablePorts": delta },
-      $set: { lastUpdatedISO: new Date().toISOString() },
-    },
-    options
-  );
+  const $set = { lastUpdatedISO: new Date().toISOString() };
 
-  if (result.matchedCount === 0) {
-    return { ok: false, reason: delta < 0 ? "no_available_ports" : "not_found" };
+  if (delta < 0) {
+    // Use $elemMatch so the type filter, the availability guard, and the positional
+    // ($) update all bind to the SAME connector. With separate dotted conditions
+    // MongoDB can satisfy "some connector has the type" and "some (other) connector
+    // has ports", then decrement the wrong element below zero (overbooking).
+    const taken = await Station.updateOne(
+      {
+        _id: stationId,
+        connectors: {
+          $elemMatch: { type: connectorType, availablePorts: { $gt: 0 } },
+        },
+      },
+      { $inc: { "connectors.$.availablePorts": delta }, $set },
+      options
+    );
+    return taken.matchedCount > 0
+      ? { ok: true }
+      : { ok: false, reason: "no_available_ports" };
   }
 
-  return { ok: true };
+  // A station can list one type twice, and a port only fits where one is missing.
+  // $elemMatch cannot compare two fields, so look first.
+  const station = await Station.findById(stationId, { connectors: 1 }, options).lean();
+  const row =
+    station?.connectors.findIndex(
+      (item) =>
+        item.type === connectorType && item.availablePorts + delta <= item.ports
+    ) ?? -1;
+  if (!station || row < 0) {
+    return { ok: false, reason: "not_found" };
+  }
+
+  const field = `connectors.${row}.availablePorts`;
+  const returned = await Station.updateOne(
+    { _id: stationId, [field]: station.connectors[row].availablePorts },
+    { $inc: { [field]: delta }, $set },
+    options
+  );
+  return returned.matchedCount > 0
+    ? { ok: true }
+    : { ok: false, reason: "not_found" };
 };
 
 type FinalizeChargingTicketOptions = {
@@ -159,82 +174,71 @@ type FinalizeChargingTicketOptions = {
   vehicleBatteryPercent?: number | null;
 };
 
-const finalizeChargingTicket = async (
+/**
+ * Ends a session: the ticket, the port, the car and the history change together, or
+ * not at all. Answers false when it had already been ended, by the timer or by
+ * another device, so that only one of them tells people about it.
+ */
+const finalizeChargingTicket = (
   ticketId: string,
   userId: string,
   options: FinalizeChargingTicketOptions = {}
-) => {
-  const sess = await mongoose.startSession();
-  sess.startTransaction();
-
-  try {
-    const deletedTicket = await ChargingTicket.findOneAndDelete({
+): Promise<boolean> =>
+  // This starts over when somebody else ends or starts a session at the same station
+  // in the same moment. Without that one of the two got an error, every time.
+  mongoose.connection.transaction(async (session) => {
+    const ticket = await ChargingTicket.findOneAndDelete({
       _id: ticketId,
-    }).session(sess);
+    }).session(session);
+
+    if (!ticket) {
+      return false;
+    }
 
     await User.updateOne(
       { _id: userId },
       { $pull: { tickets: ticketId } },
-      { session: sess }
+      { session }
     );
 
     // Only release a port if this ticket actually reserved one. connectorType is
     // set at request time, but a reservation only happens when charging starts —
     // releasing on connectorType alone inflates availablePorts above the physical
     // port count for tickets that were requested/cancelled but never started.
-    if (deletedTicket?.portReserved && deletedTicket?.connectorType) {
-      const stationId = resolveId(deletedTicket.station);
-      if (stationId) {
-        await adjustStationConnectorAvailability(
-          stationId,
-          deletedTicket.connectorType,
-          1,
-          sess
-        );
-      }
+    const stationId = resolveId(ticket.station);
+    if (ticket.portReserved && ticket.connectorType && stationId) {
+      await adjustStationConnectorAvailability(
+        stationId,
+        ticket.connectorType,
+        1,
+        session
+      );
     }
 
-    if (deletedTicket?.vehicle) {
-      const vehicleId = resolveId(deletedTicket.vehicle);
-      if (vehicleId) {
-        await setVehicleChargingStatus(vehicleId, "IDLE", sess);
-      }
+    const vehicleId = resolveId(ticket.vehicle);
+    if (vehicleId) {
+      await setVehicleChargingStatus(vehicleId, "IDLE", session);
+      await updateVehicleBatteryPercentage(
+        vehicleId,
+        options.vehicleBatteryPercent,
+        session
+      );
     } else {
-      await clearChargingStatusForUserVehicles(userId, sess);
+      await clearChargingStatusForUserVehicles(userId, session);
     }
 
-    // Write charging history and the final battery level in the SAME transaction,
-    // so a completed/cancelled session can never leave the ticket finalized while
-    // history/battery silently diverge.
-    if (deletedTicket && options.ticketSnapshot && options.outcome) {
+    if (options.ticketSnapshot && options.outcome) {
       await recordChargingHistory({
         userId,
         ticketSnapshot: options.ticketSnapshot,
         outcome: options.outcome,
         endedAt: options.endedAt ?? new Date(),
-        session: sess,
+        session,
       });
     }
 
-    if (deletedTicket && typeof options.vehicleBatteryPercent === "number") {
-      const vehicleId = resolveId(deletedTicket.vehicle);
-      if (vehicleId) {
-        await updateVehicleBatteryPercentage(
-          vehicleId,
-          options.vehicleBatteryPercent,
-          sess
-        );
-      }
-    }
-
-    await sess.commitTransaction();
-  } catch (err) {
-    await sess.abortTransaction();
-    throw err;
-  } finally {
-    sess.endSession();
-  }
-};
+    return true;
+  });
 
 export {
   adjustStationConnectorAvailability,

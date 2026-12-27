@@ -1,6 +1,8 @@
 import express from "express";
 import { check } from "express-validator";
+import { config } from "../config";
 import { fileUpload } from "../middleware/fileUpload";
+import { createRateLimitMiddleware } from "../middleware/rateLimit";
 
 // const express = require("express");
 // const { check } = require("express-validator");
@@ -9,11 +11,23 @@ const router = express.Router();
 
 const profileControllers = require("../controllers/profile-controllers");
 
+// The limit on all of /api counts per password, so a new password starts a new count.
+// This one counts per account, or changing it over and over would lift that limit. It
+// also allows no more guesses at the current password than signing in does.
+const passwordRateLimit = createRateLimitMiddleware({
+  windowMs: config.rateLimit.signupWindowMs,
+  max: config.rateLimit.signupMax,
+  keyPrefix: "password",
+  failClosed: true,
+  identityFrom: (req) => req.user?.id,
+});
+
 router.get("/", profileControllers.getProfile);
 router.get("/charging-history", profileControllers.getChargingHistory);
 
 router.patch(
   "/update-password",
+  passwordRateLimit,
   [
     check("userId").not().isEmpty(),
     check("currentPassword").not().isEmpty(),

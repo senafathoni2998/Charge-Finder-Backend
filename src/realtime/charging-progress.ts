@@ -13,7 +13,6 @@ import {
   resolveChargingDurationMsFromSnapshot,
   updateVehicleBatteryPercentage,
 } from "../services/charging-ticket-service";
-import { recordChargingHistory } from "../services/charging-history-service";
 import { checkAccount } from "../services/account-session";
 import { isAllowedOrigin } from "../utils/origins";
 import { logger } from "../logger";
@@ -292,24 +291,20 @@ export const ensureChargingProgressTimer = (ticket: any) => {
           // ticket) so a threshold crossed in the same tick as completion — common
           // for high thresholds / short charges — isn't silently dropped.
           await broadcastTargetReachedIfCrossed(ticketId, key, completedTicket);
-          await finalizeChargingTicket(ticketId, userId);
-          if (vehicleId && typeof completedBatteryPercentage === "number") {
-            void updateVehicleBatteryPercentage(
-              vehicleId,
-              completedBatteryPercentage
-            ).catch(() => {});
-          }
-          void recordChargingHistory({
-            userId,
+          const ended = await finalizeChargingTicket(ticketId, userId, {
             ticketSnapshot: completedTicket,
             outcome: "COMPLETED",
             endedAt: completedAt,
-          }).catch(() => {});
-          broadcastChargingProgress(key, {
-            type: "completed",
-            ticket: null,
-            completedTicket,
+            vehicleBatteryPercent: completedBatteryPercentage,
           });
+          // Whoever ended it before this has already said so.
+          if (ended) {
+            broadcastChargingProgress(key, {
+              type: "completed",
+              ticket: null,
+              completedTicket,
+            });
+          }
           stopSelf();
           return;
         } catch (err) {
@@ -549,10 +544,6 @@ export const initChargingProgressWebSocketServer = (
           },
           100
         );
-        const ticketVehicleId =
-          activeTicket.vehicle?.toString?.() ??
-          activeTicket.vehicle?.id ??
-          activeTicket.vehicle;
         const completedBatteryPercentage = (
           completedTicket as { batteryPercentage?: number }
         ).batteryPercentage;
@@ -565,25 +556,20 @@ export const initChargingProgressWebSocketServer = (
             key,
             completedTicket as Record<string, unknown>
           );
-          await finalizeChargingTicket(activeTicket.id, user.id);
-          if (ticketVehicleId && typeof completedBatteryPercentage === "number") {
-            void updateVehicleBatteryPercentage(
-              ticketVehicleId,
-              completedBatteryPercentage
-            ).catch(() => {});
-          }
-          void recordChargingHistory({
-            userId: user.id,
+          const ended = await finalizeChargingTicket(activeTicket.id, user.id, {
             ticketSnapshot: completedTicket,
             outcome: "COMPLETED",
             endedAt: completedAt,
-          }).catch(() => {});
-          activeTicket = null;
-          broadcastChargingProgress(key, {
-            type: "completed",
-            ticket: null,
-            completedTicket,
+            vehicleBatteryPercent: completedBatteryPercentage,
           });
+          activeTicket = null;
+          if (ended) {
+            broadcastChargingProgress(key, {
+              type: "completed",
+              ticket: null,
+              completedTicket,
+            });
+          }
         } catch (err) {
           // If completion fails, fall back to returning the ticket.
         }

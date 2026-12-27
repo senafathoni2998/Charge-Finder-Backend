@@ -24,14 +24,10 @@ jest.mock("../../services/charging-ticket-service", () => ({
   })),
   buildChargingTicketPayload: jest.fn(),
   calculateChargingProgressPercent: jest.fn(),
-  finalizeChargingTicket: jest.fn().mockResolvedValue({}),
+  finalizeChargingTicket: jest.fn().mockResolvedValue(true),
   resolveChargingDurationMsForTicket: jest.fn().mockResolvedValue(3600000),
   resolveChargingDurationMsFromSnapshot: jest.fn().mockReturnValue(3600000),
   updateVehicleBatteryPercentage: jest.fn().mockResolvedValue({}),
-}));
-
-jest.mock("../../services/charging-history-service", () => ({
-  recordChargingHistory: jest.fn().mockResolvedValue({}),
 }));
 
 // Whoever asks the database hears that the account is suspended.
@@ -398,8 +394,6 @@ describe("charging-progress", () => {
       });
       chargingService.resolveChargingDurationMsFromSnapshot.mockReturnValue(3600000);
       chargingService.calculateChargingProgressPercent.mockReturnValue(100);
-      chargingService.finalizeChargingTicket.mockResolvedValue({});
-      chargingService.updateVehicleBatteryPercentage.mockResolvedValue({});
 
       ensureChargingProgressTimer(mockTicket);
 
@@ -408,10 +402,16 @@ describe("charging-progress", () => {
       jest.advanceTimersByTime(0);
       await Promise.resolve();
 
-      // Verify finalization was attempted
+      // The history and the battery go along, so they cannot get lost on their own.
       expect(chargingService.finalizeChargingTicket).toHaveBeenCalledWith(
         "ticket-complete",
-        "user-123"
+        "user-123",
+        {
+          ticketSnapshot: expect.objectContaining({ progressPercent: 100 }),
+          outcome: "COMPLETED",
+          endedAt: expect.any(Date),
+          vehicleBatteryPercent: 50,
+        }
       );
     });
 
@@ -443,7 +443,8 @@ describe("charging-progress", () => {
       // finalizeChargingTicket is what gives the port back.
       expect(chargingService.finalizeChargingTicket).toHaveBeenCalledWith(
         "ticket-suspended",
-        "user-suspended"
+        "user-suspended",
+        expect.objectContaining({ outcome: "COMPLETED" })
       );
       expect(countChargingProgressTimers()).toBe(before);
     });

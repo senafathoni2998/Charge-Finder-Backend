@@ -152,3 +152,31 @@ describe("email addresses in requests", () => {
     ).toBe(false);
   });
 });
+
+describe("the battery level when starting to charge", () => {
+  const start = ["POST", "stations", "/start-charging"] as const;
+
+  it.each([-1, 101, "abc", "", { $gt: 0 }])("refuses %p", async (value) => {
+    expect(await refuses(start, "batteryPercent", value)).toBe(true);
+  });
+
+  it.each([0, 100, 42, null, undefined])("accepts %p", async (value) => {
+    expect(await refuses(start, "batteryPercent", value)).toBe(false);
+  });
+});
+
+describe("the size of a ticket", () => {
+  const buy = ["POST", "stations", "/request-ticket"] as const;
+
+  // Without a size a ticket had no price, and filled any car to 100%.
+  it.each([undefined, null, "", 0, 0.05, 500.1, -5, "abc", { $gt: 0 }])(
+    "refuses %p",
+    async (value) => {
+      expect(await refuses(buy, "ticketKwh", value)).toBe(true);
+    },
+  );
+
+  it.each([0.1, 20, 500, "12.5"])("accepts %p", async (value) => {
+    expect(await refuses(buy, "ticketKwh", value)).toBe(false);
+  });
+});

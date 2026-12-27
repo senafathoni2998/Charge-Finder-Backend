@@ -37,7 +37,7 @@ import { ensureStationsSeeded } from "./startup/ensure-stations";
 import { ensureDemoData } from "./startup/ensure-demo-data";
 import { refreshStaleTrust } from "./services/station-check-in-service";
 import { ensureVehicleBatteryDefaults } from "./services/vehicle-battery-service";
-import { reconcileChargingTickets } from "./startup/reconcile-charging";
+import { sweepCharging } from "./startup/charging-sweep";
 import { createShutdownHandler } from "./startup/shutdown";
 import { requestLogger } from "./middleware/request-logger";
 import { registerGauge, renderMetrics } from "./observability/metrics";
@@ -249,12 +249,12 @@ mongoose
       // Recover charging sessions whose progress timer died with the previous
       // process. Until this ran, a restart left every in-flight session
       // IN_PROGRESS forever with its connector port still reserved.
-      await reconcileChargingTickets();
+      await sweepCharging();
       // ...and again on a schedule, so a session stranded *during* uptime (a
       // failed tick, a lost timer) is also released rather than waiting for the
       // next deploy.
       const reconcileTimer = setInterval(() => {
-        void reconcileChargingTickets();
+        void sweepCharging();
         void refreshStaleTrust();
       }, RECONCILE_INTERVAL_MS);
       reconcileTimer.unref?.();

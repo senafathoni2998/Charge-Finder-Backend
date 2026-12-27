@@ -5,9 +5,7 @@ import {
   calculateChargingProgressPercent,
   finalizeChargingTicket,
   resolveChargingDurationMsForTicket,
-  updateVehicleBatteryPercentage,
 } from "../services/charging-ticket-service";
-import { recordChargingHistory } from "../services/charging-history-service";
 import {
   broadcastChargingProgress,
   buildChargingProgressKey,
@@ -70,27 +68,20 @@ const finalizeStranded = async (ticket: any, ticketId: string, userId: string) =
       completedAt,
     },
     100
-  ) as { batteryPercentage?: number };
+  ) as Record<string, unknown> & { batteryPercentage?: number };
 
   // Pass the history through finalizeChargingTicket's own transaction rather than
   // firing it separately afterwards — the ticket row is deleted in there, so a
   // trailing write that fails would lose the session from history entirely.
-  await finalizeChargingTicket(ticketId, userId, {
+  const ended = await finalizeChargingTicket(ticketId, userId, {
     ticketSnapshot: completedTicket,
     outcome: "COMPLETED",
     endedAt: completedAt,
-  } as never);
-
-  const vehicleId = resolveId(ticket.vehicle);
-  if (vehicleId && typeof completedTicket.batteryPercentage === "number") {
-    await updateVehicleBatteryPercentage(
-      vehicleId,
-      completedTicket.batteryPercentage
-    ).catch(() => {});
-  }
+    vehicleBatteryPercent: completedTicket.batteryPercentage,
+  });
 
   const stationId = resolveId(ticket.station);
-  if (stationId) {
+  if (ended && stationId) {
     // Anyone still watching this station gets the completion they never received.
     broadcastChargingProgress(buildChargingProgressKey(userId, stationId), {
       type: "completed",

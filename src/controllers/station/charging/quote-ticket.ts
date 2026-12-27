@@ -3,20 +3,8 @@ import { validationResult } from "express-validator";
 
 import HttpError from "../../../models/http-error";
 import Station from "../../../models/station";
-import {
-  quoteTicketAmount,
-  type QuoteFailureReason,
-} from "../../../services/payment/pricing";
-
-const QUOTE_FAILURES: Record<QuoteFailureReason, { message: string; code: number }> = {
-  invalid_kwh: { message: "Requested ticket size is not valid.", code: 422 },
-  amount_out_of_range: { message: "Requested ticket size is not valid.", code: 422 },
-  missing_price: { message: "This station has no usable price.", code: 409 },
-  unsupported_currency: {
-    message: "This station is not priced in a supported currency.",
-    code: 409,
-  },
-};
+import { quoteTicketAmount } from "../../../services/payment/pricing";
+import { quoteRefusal } from "./shared";
 
 /**
  * Quotes the price of a charging ticket
@@ -62,8 +50,7 @@ const getTicketQuote = async (
   });
 
   if (!result.ok) {
-    const failure = QUOTE_FAILURES[result.reason];
-    return next(new HttpError(failure.message, failure.code));
+    return next(quoteRefusal(result.reason));
   }
 
   res.status(200).json({ quote: result.quote });

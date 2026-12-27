@@ -164,6 +164,13 @@ export const recordChargingHistory = async ({
     return null;
   }
 
+  // Looked up instead of letting the unique index refuse it: inside a transaction a
+  // refused write cancels everything else as well.
+  const existing = await ChargingHistory.exists({ ticketId }).session(session ?? null);
+  if (existing) {
+    return null;
+  }
+
   const historyEntry = new ChargingHistory({
     user: userId,
     ticketId,
@@ -188,15 +195,7 @@ export const recordChargingHistory = async ({
       normalizeDurationMs(ticketSnapshot.chargingDurationMs) ?? undefined,
   });
 
-  try {
-    await historyEntry.save(session ? { session } : undefined);
-  } catch (err) {
-    const error = err as { code?: number };
-    if (error?.code === 11000) {
-      return null;
-    }
-    throw err;
-  }
+  await historyEntry.save(session ? { session } : undefined);
 
   return historyEntry.toObject({ getters: true });
 };

@@ -105,7 +105,7 @@ const updateChargingProgress = async (
 
     try {
       // History + battery are written inside the finalize transaction.
-      await finalizeChargingTicket(ticket.id, sessionUserId, {
+      const ended = await finalizeChargingTicket(ticket.id, sessionUserId, {
         ticketSnapshot: completedTicket,
         outcome: "COMPLETED",
         endedAt: completedAt,
@@ -115,6 +115,9 @@ const updateChargingProgress = async (
             : null,
       });
       clearChargingProgressTimer(ticket.id);
+      if (!ended) {
+        return next(new HttpError("Active charging session not found.", 404));
+      }
     } catch (err) {
       return next(
         new HttpError("Completing charging failed, please try again.", 500)

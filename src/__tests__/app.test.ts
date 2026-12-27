@@ -36,8 +36,8 @@ jest.mock("../middleware/fileUpload", () => ({
 jest.mock("../startup/ensure-admin", () => ({ ensureAdminUser: jest.fn() }));
 jest.mock("../startup/ensure-stations", () => ({ ensureStationsSeeded: jest.fn() }));
 jest.mock("../startup/ensure-demo-data", () => ({ ensureDemoData: jest.fn() }));
-jest.mock("../startup/reconcile-charging", () => ({
-  reconcileChargingTickets: jest.fn(),
+jest.mock("../startup/charging-sweep", () => ({
+  sweepCharging: jest.fn(),
 }));
 jest.mock("../services/station-check-in-service", () => ({
   refreshStaleTrust: jest.fn(),
@@ -59,7 +59,7 @@ jest.mock("../controllers/station-controllers", () => mockHandlers());
 jest.mock("../controllers/trip-controllers", () => mockHandlers());
 jest.mock("../controllers/vehicle-controllers", () => mockHandlers());
 
-import { reconcileChargingTickets } from "../startup/reconcile-charging";
+import { sweepCharging } from "../startup/charging-sweep";
 import { refreshStaleTrust } from "../services/station-check-in-service";
 
 const APP = "http://localhost:5173";
@@ -156,12 +156,12 @@ describe("the public station pages", () => {
 
 describe("every five minutes", () => {
   it("looks for stranded charges and for scores that are out of date", () => {
-    (reconcileChargingTickets as jest.Mock).mockClear();
+    (sweepCharging as jest.Mock).mockClear();
     (refreshStaleTrust as jest.Mock).mockClear();
 
     everyFiveMinutes();
 
-    expect(reconcileChargingTickets).toHaveBeenCalledTimes(1);
+    expect(sweepCharging).toHaveBeenCalledTimes(1);
     expect(refreshStaleTrust).toHaveBeenCalledTimes(1);
   });
 });

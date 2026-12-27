@@ -14,14 +14,9 @@ jest.mock("../../models/charging-ticket", () => ({
 jest.mock("../../services/charging-ticket-service", () => ({
   buildChargingTicketPayload: jest.fn().mockResolvedValue({ id: "t" }),
   calculateChargingProgressPercent: jest.fn(),
-  finalizeChargingTicket: jest.fn().mockResolvedValue({}),
+  finalizeChargingTicket: jest.fn().mockResolvedValue(true),
   resolveChargingDurationMsForTicket: jest.fn(),
   appendChargingBatteryPercentage: jest.fn((s) => ({ ...s, batteryPercentage: 100 })),
-  updateVehicleBatteryPercentage: jest.fn().mockResolvedValue({}),
-}));
-
-jest.mock("../../services/charging-history-service", () => ({
-  recordChargingHistory: jest.fn().mockResolvedValue({}),
 }));
 
 jest.mock("../../realtime/charging-progress", () => ({
@@ -87,10 +82,21 @@ describe("reconcileChargingTickets", () => {
     expect(service.finalizeChargingTicket).toHaveBeenCalledWith(
       "ticket-1",
       "user-1",
-      expect.objectContaining({ outcome: "COMPLETED" })
+      expect.objectContaining({ outcome: "COMPLETED", vehicleBatteryPercent: 100 })
     );
     expect(realtime.ensureChargingProgressTimer).not.toHaveBeenCalled();
+    expect(realtime.broadcastChargingProgress).toHaveBeenCalledTimes(1);
     expect(result.finalized).toBe(1);
+  });
+
+  it("says nothing about a session that somebody else just ended", async () => {
+    service.calculateChargingProgressPercent.mockReturnValue(100);
+    service.finalizeChargingTicket.mockResolvedValueOnce(false);
+    findReturns([buildTicket()]);
+
+    await reconcileChargingTickets();
+
+    expect(realtime.broadcastChargingProgress).not.toHaveBeenCalled();
   });
 
   it("re-arms a timer for a session that is genuinely still running", async () => {
@@ -136,7 +142,7 @@ describe("reconcileChargingTickets", () => {
     service.calculateChargingProgressPercent.mockReturnValue(100);
     service.finalizeChargingTicket
       .mockRejectedValueOnce(new Error("boom"))
-      .mockResolvedValueOnce({});
+      .mockResolvedValueOnce(true);
     findReturns([
       buildTicket(),
       buildTicket({ _id: { toString: () => "ticket-2" }, id: "ticket-2" }),

@@ -13,14 +13,10 @@ jest.mock("../../services/charging-ticket-service", () => ({
   appendChargingBatteryPercentage: jest.fn((s) => s),
   buildChargingTicketPayload: jest.fn().mockResolvedValue(null),
   calculateChargingProgressPercent: jest.fn().mockReturnValue(0),
-  finalizeChargingTicket: jest.fn().mockResolvedValue({}),
+  finalizeChargingTicket: jest.fn().mockResolvedValue(true),
   resolveChargingDurationMsForTicket: jest.fn().mockResolvedValue(1000),
   resolveChargingDurationMsFromSnapshot: jest.fn().mockReturnValue(1000),
   updateVehicleBatteryPercentage: jest.fn().mockResolvedValue({}),
-}));
-
-jest.mock("../../services/charging-history-service", () => ({
-  recordChargingHistory: jest.fn().mockResolvedValue({}),
 }));
 
 jest.mock("../../utils/origins", () => ({
@@ -41,12 +37,17 @@ import { WebSocket, WebSocketServer } from "ws";
 import {
   broadcastChargingProgress,
   buildChargingProgressKey,
+  ensureChargingProgressTimer,
   initChargingProgressWebSocketServer,
 } from "../charging-progress";
 import { logger } from "../../logger";
 import ChargingTicket from "../../models/charging-ticket";
 import { checkAccount } from "../../services/account-session";
-import { buildChargingTicketPayload } from "../../services/charging-ticket-service";
+import {
+  buildChargingTicketPayload,
+  calculateChargingProgressPercent,
+  finalizeChargingTicket,
+} from "../../services/charging-ticket-service";
 import { isAllowedOrigin } from "../../utils/origins";
 
 const checkAccountMock = checkAccount as jest.MockedFunction<typeof checkAccount>;
@@ -301,6 +302,58 @@ describe("charging progress WebSocket, what a new socket is told first", () => {
     ticketIs(Promise.resolve(null));
 
     expect((await connect()).sent()).toEqual([{ type: "initial", ticket: null }]);
+  });
+
+  // The Stop button, or another device, may have been a moment earlier.
+  describe.each([
+    ["by this", true, ["completed"]],
+    ["by somebody else", false, []],
+  ])("when the charge was ended %s", (_who, ended, told) => {
+    const running = {
+      id: "t1",
+      user: "u1",
+      station: "station-1",
+      chargingStatus: "IN_PROGRESS",
+      startedAt: new Date(0),
+    };
+
+    beforeEach(() => {
+      (calculateChargingProgressPercent as jest.Mock).mockReturnValue(100);
+      (finalizeChargingTicket as jest.Mock).mockResolvedValue(ended);
+      buildPayload.mockResolvedValue({ id: "t1" });
+    });
+
+    afterEach(() => {
+      (calculateChargingProgressPercent as jest.Mock).mockReturnValue(0);
+    });
+
+    it("a new socket hears about it at most once", async () => {
+      ticketIs(Promise.resolve(running));
+
+      const types = (await connect()).sent().map(({ type }) => type);
+
+      expect(types).toEqual([...told, "initial"]);
+      expect(finalizeChargingTicket).toHaveBeenCalledWith(
+        "t1",
+        "u1",
+        expect.objectContaining({
+          ticketSnapshot: expect.objectContaining({ id: "t1", progressPercent: 100 }),
+          outcome: "COMPLETED",
+          endedAt: expect.any(Date),
+        }),
+      );
+    });
+
+    it("the timer says so at most once", async () => {
+      ticketIs(Promise.resolve(null));
+      const { ws, sent } = await connect();
+      ws.send.mockClear();
+
+      ensureChargingProgressTimer(running);
+      await settle();
+
+      expect(sent().map(({ type }) => type)).toEqual(told);
+    });
   });
 
   // "No ticket" would be a guess, and the page would take a running charge for ended.

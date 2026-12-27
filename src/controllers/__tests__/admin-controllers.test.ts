@@ -5,8 +5,6 @@ import {
   deleteUser,
 } from "../admin-controllers";
 import User from "../../models/user";
-import Vehicle from "../../models/vehicle";
-import ChargingTicket from "../../models/charging-ticket";
 import HttpError from "../../models/http-error";
 import { validationResult } from "express-validator";
 import bcrypt from "bcryptjs";
@@ -22,11 +20,14 @@ jest.mock("bcryptjs", () => ({
 }));
 
 jest.mock("mongoose", () => ({
-  startSession: jest.fn(),
-  Types: {
-      ObjectId: jest.fn()
-  }
+  connection: { transaction: jest.fn() },
 }));
+
+// What deleting changes is tested against a real database, in
+// src/__dbtests__/delete-user.test.ts.
+jest.mock("../../models/reservation", () => ({}));
+jest.mock("../../services/charging-ticket-service", () => ({}));
+jest.mock("../../realtime/charging-progress", () => ({}));
 
 jest.mock("../../utils/image-paths", () => ({
   deletePublicImageFile: jest.fn(),
@@ -45,21 +46,8 @@ jest.mock("../../models/user", () => {
     return { __esModule: true, default: UserMock };
 });
 
-jest.mock("../../models/vehicle", () => {
-    const VehicleMock = jest.fn() as jest.Mock & {
-        deleteMany: jest.Mock;
-    };
-    VehicleMock.deleteMany = jest.fn();
-    return { __esModule: true, default: VehicleMock };
-});
-
-jest.mock("../../models/charging-ticket", () => {
-    const ChargingMock = jest.fn() as jest.Mock & {
-        deleteMany: jest.Mock;
-    };
-    ChargingMock.deleteMany = jest.fn();
-    return { __esModule: true, default: ChargingMock };
-});
+jest.mock("../../models/vehicle", () => ({}));
+jest.mock("../../models/charging-ticket", () => ({}));
 
 type MockResponse = {
   status: jest.Mock;
@@ -87,16 +75,9 @@ const UserMock = User as unknown as jest.Mock & {
   findById: jest.Mock;
   countDocuments: jest.Mock;
 };
-const VehicleMock = Vehicle as unknown as jest.Mock & {
-    deleteMany: jest.Mock;
-};
-const ChargingTicketMock = ChargingTicket as unknown as jest.Mock & {
-    deleteMany: jest.Mock;
-};
-
 const validationResultMock = validationResult as unknown as jest.Mock;
 const bcryptHashMock = bcrypt.hash as jest.Mock;
-const startSessionMock = mongoose.startSession as jest.Mock;
+const transactionMock = mongoose.connection.transaction as jest.Mock;
 const deleteImageMock = deletePublicImageFile as jest.Mock;
 const getImagePathMock = getPublicImagePathFromFile as jest.Mock;
 
@@ -105,11 +86,9 @@ describe("admin-controllers", () => {
     UserMock.find.mockReset();
     UserMock.findOne.mockReset();
     UserMock.findById.mockReset();
-    VehicleMock.deleteMany.mockReset();
-    ChargingTicketMock.deleteMany.mockReset();
     validationResultMock.mockReset();
     bcryptHashMock.mockReset();
-    startSessionMock.mockReset();
+    transactionMock.mockReset();
     deleteImageMock.mockReset();
     getImagePathMock.mockReset();
 
@@ -421,7 +400,7 @@ describe("admin-controllers", () => {
   describe("an admin's own account", () => {
     const me = () => ({
         id: "abc123", name: "Admin", role: "admin", status: "active",
-        save: jest.fn(), deleteOne: jest.fn(), toObject: () => ({})
+        save: jest.fn(), toObject: () => ({})
     });
     const ask = async (action: any, userId: string, body = {}) => {
         const account = me();
@@ -443,8 +422,7 @@ describe("admin-controllers", () => {
         expect(next.mock.calls[0][0]).toMatchObject({
             code: 409, message: "You can't delete your own account."
         });
-        expect(startSessionMock).not.toHaveBeenCalled();
-        expect(account.deleteOne).not.toHaveBeenCalled();
+        expect(transactionMock).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -481,36 +459,6 @@ describe("admin-controllers", () => {
 
         expect(next).toHaveBeenCalledWith(expect.any(HttpError));
         expect(next.mock.calls[0][0].code).toBe(404);
-    });
-
-    it("deletes user and associated data successfully", async () => {
-        const req = { params: { userId: "u1" } };
-        const res = buildRes();
-        const next = jest.fn();
-
-        const mockUser = {
-            _id: "u1",
-            image: "profile.jpg",
-            deleteOne: jest.fn()
-        };
-        UserMock.findById.mockResolvedValue(mockUser);
-
-        const mockSession = { 
-            startTransaction: jest.fn(), 
-            commitTransaction: jest.fn(),
-            endSession: jest.fn() // Not called in code but good practice to mock
-        };
-        startSessionMock.mockResolvedValue(mockSession);
-        VehicleMock.deleteMany.mockReturnValue({ session: jest.fn() });
-        ChargingTicketMock.deleteMany.mockReturnValue({ session: jest.fn() });
-
-        await deleteUser(req as any, res as any, next);
-
-        expect(VehicleMock.deleteMany).toHaveBeenCalledWith({ owner: "u1" });
-        expect(ChargingTicketMock.deleteMany).toHaveBeenCalledWith({ user: "u1" });
-        expect(mockUser.deleteOne).toHaveBeenCalled();
-        expect(deleteImageMock).toHaveBeenCalledWith("profile.jpg");
-        expect(res.status).toHaveBeenCalledWith(200);
     });
   });
 });

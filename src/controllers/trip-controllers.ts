@@ -120,11 +120,19 @@ const resolvePlanInputs = async (
     };
   }
 
+  // Full is only assumed when no car was chosen. A car whose level nobody knows could
+  // be nearly empty.
   const startBatteryPercent =
     asNumber(body.startBatteryPercent) ??
-    (typeof vehicle?.batteryPercent === "number"
-      ? (vehicle.batteryPercent as number)
-      : 100);
+    asNumber(vehicle ? vehicle.batteryPercent : 100);
+  if (startBatteryPercent === undefined) {
+    return {
+      error: new HttpError(
+        "Enter your battery level to plan with this vehicle.",
+        422
+      ),
+    };
+  }
 
   const bufferPercent =
     asNumber(body.bufferPercent) ?? TRIP_DEFAULTS.BUFFER_PERCENT;

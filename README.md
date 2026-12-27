@@ -33,7 +33,7 @@ The frontend authenticates against this API using session cookies and subscribes
 
 **Platform**
 - Zod-validated, fail-fast configuration.
-- Custom Redis-backed per-route rate limiting (fail-open), with a stricter signup limiter.
+- Custom Redis-backed per-route rate limiting (fail-open), with stricter limits on signing up, signing in and changing a password.
 - Fail-closed CORS allowlist, hand-rolled security headers (nosniff, frame-deny, HSTS in prod), and 100 kB JSON body cap.
 - Idempotent startup seeding (admin bootstrap, 14 mock stations, optional demo data).
 
@@ -105,7 +105,8 @@ src/
 ├── realtime/              # WebSocket charging-progress server + timers
 ├── middleware/            # auth, rate limiting, error handling, file upload, async wrapper
 ├── session/               # Redis client + express-session store
-├── startup/               # Idempotent seeding (admin, stations, demo data) + seed data
+├── startup/               # Idempotent seeding (admin, stations, demo data) + seed data, and the
+│                          #   5-minute sweep that ends stranded sessions and corrects port counts
 ├── scripts/               # One-off backfill migrations
 ├── utils/                 # geo helpers, mongo-uri builder, image paths
 └── types/                 # Ambient type augmentation (session shape, etc.)
@@ -170,8 +171,8 @@ node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 |---|---|---|---|
 | `RATE_LIMIT_WINDOW_MS` | No | General rate-limit window (ms) | `60000` |
 | `RATE_LIMIT_MAX` | No | General max requests per window per route | `60` |
-| `SIGNUP_RATE_LIMIT_WINDOW_MS` | No | Window (ms) for signups and for login attempts | `3600000` |
-| `SIGNUP_RATE_LIMIT_MAX` | No | Max signups per IP address, and max login attempts per account, per window | `5` |
+| `SIGNUP_RATE_LIMIT_WINDOW_MS` | No | Window (ms) for signups, login attempts and password changes | `3600000` |
+| `SIGNUP_RATE_LIMIT_MAX` | No | Max signups per IP address, and max login attempts and password changes per account, per window | `5` |
 
 **Feature flags & defaults**
 
@@ -245,10 +246,10 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 | POST | `/api/stations/add-station` | admin | Create a station |
 | PATCH | `/api/stations/update-station` | admin | Update a station |
 | DELETE | `/api/stations/delete-station` | admin | Delete a station |
-| POST | `/api/stations/request-ticket` | auth | Create a `REQUESTED` charging ticket |
-| POST | `/api/stations/start-charging` | auth | Start charging on a ticket; atomically reserves a port; broadcasts `started` |
+| POST | `/api/stations/request-ticket` | auth | Create a `REQUESTED` charging ticket with a fixed price. `ticketKwh` is required. Replaces the caller's unused ticket for this station. 409 when the station is offline or has no usable price, while the caller is charging there, or when they hold a paid ticket for it |
+| POST | `/api/stations/start-charging` | auth | Start charging on a ticket; ticket, port and car change in one transaction; broadcasts `started`. One running session per account (409). The connector must be on the car (422). Optional `batteryPercent` (0-100) is the starting level and is saved to the car |
 | PATCH | `/api/stations/charging-progress` | auth | Recompute progress; auto-finalizes at 100%; broadcasts `progress`/`completed` |
-| POST | `/api/stations/complete-charging` | auth | Finalize as `COMPLETED` (or cancel if `cancel:true`); broadcasts `completed` |
+| POST | `/api/stations/complete-charging` | auth | Finalize as `COMPLETED` once its time is up, 409 before that (or cancel at any time with `cancel:true`); broadcasts `completed` |
 | POST | `/api/stations/cancel-charging` | auth | Cancel the active session; releases port; broadcasts `cancelled` |
 | GET | `/api/stations/:stationId/active-ticket` | auth | Caller's current ticket for the station (or null) |
 | POST | `/api/stations/:stationId/reviews` | auth + eligible | Create/update caller's review (must have a completed session here); 201 create / 200 update |
@@ -304,7 +305,7 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 | GET | `/api/admin/users` | admin | List all users (passwords excluded) |
 | POST | `/api/admin/users` | admin | Create a user with a specified role (201) |
 | PATCH | `/api/admin/users/:userId` | admin | Update a user (multipart; email uniqueness enforced) |
-| DELETE | `/api/admin/users/:userId` | admin | Delete a user and cascade-delete vehicles + tickets |
+| DELETE | `/api/admin/users/:userId` | admin | Delete a user with their vehicles and tickets; returns the port of a running session and cancels reservations that are not over |
 
 ### WebSocket — charging progress
 
@@ -334,12 +335,20 @@ A server-side 5-second timer advances each in-progress ticket, persists progress
 
 ## Testing
 
-Tests run on **Jest** with **ts-jest** (`testEnvironment: node`), executing TypeScript directly. There are **47** test files under `src/**/__tests__/`, spanning services (including `charging-ticket/`), controllers, routes, middleware, models, utils, startup, and realtime.
+Tests run on **Jest** with **ts-jest** (`testEnvironment: node`), executing TypeScript directly. There are **66** test files under `src/**/__tests__/`, spanning services (including `charging-ticket/`), controllers, routes, middleware, models, utils, startup, and realtime.
 
 ```bash
 npm test          # run the full suite
 npm run test:ci   # CI mode (--ci --runInBand, serial)
 ```
+
+These replace the database with mocks. What depends on transactions and unique indexes (buying a ticket, starting and ending a session, deleting a user, the sweep) is tested against a real MongoDB, in `src/__dbtests__/`. It has to be a replica set, because a standalone server has no transactions:
+
+```bash
+TEST_MONGO_URI="mongodb://127.0.0.1:27017/?replicaSet=rs0" npm run test:db
+```
+
+Every test file makes a database of its own with a random name (`cf_test_...`) and drops it afterwards. Do not point it at a server that holds real data.
 
 ## Scripts
 
@@ -351,6 +360,7 @@ npm run test:ci   # CI mode (--ci --runInBand, serial)
 | `typecheck` | `tsc --noEmit` | Type-check only |
 | `test` | `jest` | Run the test suite |
 | `test:ci` | `jest --ci --runInBand` | CI mode, serial execution |
+| `test:db` | `jest --config jest.db.config.js` | Tests against a real MongoDB replica set (needs `TEST_MONGO_URI`) |
 | `backfill:battery-capacity` | `ts-node --files src/scripts/backfill-battery-capacity.ts` | One-off: set default vehicle battery capacity (arg or `BATTERY_CAPACITY_DEFAULT`; accepts a number or `'null'`) |
 | `backfill:station-location` | `ts-node --files src/scripts/backfill-station-location.ts` | One-off: populate GeoJSON `location` on stations and sync the 2dsphere index |
 
@@ -381,7 +391,7 @@ DOCKER_IMAGE=<your-image>:<tag> docker compose -f docker-compose.prod.yml up -d
 
 GitHub Actions provides two workflows:
 
-- **Unit tests** — on pull requests and pushes to `main`: `npm ci` → `typecheck` → `build` → `test:ci` (Node 24).
+- **Unit tests** — on pull requests and pushes to `main`: `npm ci` → `typecheck` → `build` → `test:ci` → `test:db` against a MongoDB container (Node 24).
 - **Build & Push Docker Image** — on tags matching `v*`: builds and pushes `${DOCKERHUB_USERNAME}/charge-finder-backend` to Docker Hub (tagged with the release tag and `latest`) using Buildx with GitHub Actions layer caching.
 
 ## License

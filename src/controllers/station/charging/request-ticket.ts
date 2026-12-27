@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import { validationResult } from "express-validator";
-import mongoose from "mongoose";
+import mongoose, { type ClientSession } from "mongoose";
 
 import HttpError from "../../../models/http-error";
 import Station from "../../../models/station";
@@ -8,24 +8,154 @@ import User from "../../../models/user";
 import ChargingTicket from "../../../models/charging-ticket";
 import Vehicle from "../../../models/vehicle";
 import { buildChargingTicketPayload } from "../../../services/charging-ticket-service";
+import { quoteTicketAmount } from "../../../services/payment/pricing";
 import {
+  carHasConnector,
   isChargingSpeedSupported,
   resolveChargingSpeed,
 } from "../station-charging-helpers";
-import {
-  quoteTicketAmount,
-  type TicketQuote,
-} from "../../../services/payment/pricing";
-import { logger } from "../../../logger";
+import { BUSY_HERE, quoteRefusal, resolveConnectorType, toHttpError } from "./shared";
+
+type TicketRequest = {
+  userId: string;
+  stationId: string;
+  connectorType?: unknown;
+  vehicleId?: unknown;
+  chargingSpeed?: unknown;
+  ticketKwh?: unknown;
+};
+
+/**
+ * Makes the ticket, or throws why it is not sold. One transaction, so that an unused
+ * ticket is only given up when the new one is there to replace it.
+ */
+const sellTicket = async (request: TicketRequest, session: ClientSession) => {
+  const { userId, stationId } = request;
+  const connectorType = resolveConnectorType(request.connectorType);
+
+  const station = await Station.findById(stationId).session(session);
+  if (!station) {
+    throw new HttpError("Station not found.", 404);
+  }
+  if (station.status === "OFFLINE") {
+    throw new HttpError("This station is offline.", 409);
+  }
+  if (
+    connectorType &&
+    !station.connectors.some(({ type }) => type === connectorType)
+  ) {
+    throw new HttpError(
+      "Requested connector type is not available at this station.",
+      422
+    );
+  }
+
+  const chargingSpeed = resolveChargingSpeed(request.chargingSpeed);
+  if (!isChargingSpeedSupported(station, chargingSpeed, connectorType)) {
+    throw new HttpError(
+      "Requested charging speed is not supported at this station.",
+      422
+    );
+  }
+
+  let vehicle = null;
+  if (typeof request.vehicleId === "string") {
+    vehicle = await Vehicle.findOne({
+      _id: request.vehicleId,
+      owner: userId,
+    }).session(session);
+    if (!vehicle) {
+      throw new HttpError("Vehicle not found.", 404);
+    }
+    if (connectorType && !carHasConnector(vehicle, connectorType)) {
+      throw new HttpError(
+        "This vehicle doesn't have the selected connector.",
+        422
+      );
+    }
+  }
+
+  // Price the ticket HERE, from the station's own rate card, and freeze the result
+  // onto the document. The client never supplies or influences an amount: it can
+  // only ask what a size costs (GET /stations/:id/quote), and the answer it is
+  // shown is the same computation that is stored here. Without a price there is no
+  // ticket.
+  const quoted = quoteTicketAmount({
+    pricing: station.pricing,
+    chargingSpeed,
+    ticketKwh: request.ticketKwh,
+  });
+  if (!quoted.ok) {
+    throw quoteRefusal(quoted.reason);
+  }
+
+  const current = await ChargingTicket.find({
+    user: userId,
+    station: stationId,
+    status: { $in: ["REQUESTED", "PAID"] },
+  })
+    .select({ status: 1, chargingStatus: 1 })
+    .session(session);
+  if (current.some((ticket) => ticket.chargingStatus === "IN_PROGRESS")) {
+    throw new HttpError(BUSY_HERE, 409);
+  }
+  if (current.some((ticket) => ticket.status === "PAID")) {
+    throw new HttpError("You already have a paid ticket for this station.", 409);
+  }
+
+  // Left alone, the unused ticket came back once the new one was used up.
+  const replaced = current.map((ticket) => ticket._id);
+  if (replaced.length) {
+    await ChargingTicket.updateMany(
+      { _id: { $in: replaced } },
+      { $set: { status: "CANCELLED" } },
+      { session }
+    );
+    await User.updateOne(
+      { _id: userId },
+      { $pull: { tickets: { $in: replaced } } },
+      { session }
+    );
+  }
+
+  const [ticket] = await ChargingTicket.create(
+    [
+      {
+        station: station._id,
+        user: userId,
+        connectorType: connectorType ?? undefined,
+        vehicle: vehicle?._id,
+        chargingSpeed,
+        ticketKwh: quoted.quote.ticketKwh,
+        amountIdr: quoted.quote.amountIdr,
+        pricePerKwhIdr: quoted.quote.pricePerKwhIdr,
+        quotedAt: new Date(),
+      },
+    ],
+    { session }
+  );
+  // Two purchases at once both write here, so the second one starts over and finds
+  // the ticket of the first.
+  const account = await User.updateOne(
+    { _id: userId },
+    { $push: { tickets: ticket._id } },
+    { session }
+  );
+  if (account.matchedCount === 0) {
+    throw new HttpError("User not found.", 404);
+  }
+
+  return ticket;
+};
 
 /**
  * Creates a new charging ticket request for a station
  * 
  * @purpose Endpoint for users to request permission to charge at a station
- * @validates Verifies station exists, connector type available, and charging speed supported
+ * @validates Station online, plug and speed available there, size within bounds, price known
  * @authentication Requires active session
- * @transaction Creates ticket and adds to user's tickets list atomically
- * @body stationId, connectorType, vehicleId (optional), chargingSpeed, ticketKwh (optional)
+ * @transaction Replaces the user's unused ticket for this station, and adds the new one
+ * @body stationId, ticketKwh, connectorType, vehicleId (optional), chargingSpeed
  * @returns JSON response with created ticket details
  * @note This creates a REQUESTED ticket - user must call startCharging to begin
  */
@@ -41,155 +171,32 @@ const requestChargingTicket = async (
     );
   }
 
-  const { stationId, connectorType, vehicleId, chargingSpeed, ticketKwh } =
-    req.body;
+  const { stationId } = req.body;
   const sessionUserId = req.user?.id;
 
   if (!sessionUserId) {
     return next(new HttpError("Authentication required.", 401));
   }
 
-  let station;
+  let ticket: Awaited<ReturnType<typeof sellTicket>>;
   try {
-    station = await Station.findById(stationId);
+    ticket = await mongoose.connection.transaction((session) =>
+      sellTicket({ ...req.body, userId: sessionUserId }, session)
+    );
   } catch (err) {
     return next(
-      new HttpError("Requesting ticket failed, please try again.", 500)
+      toHttpError(err, "Requesting ticket failed, please try again.")
     );
   }
 
-  if (!station) {
-    return next(new HttpError("Station not found.", 404));
-  }
-
-  if (
-    typeof connectorType === "string" &&
-    !station.connectors.some((connector: { type: string }) => {
-      return connector.type === connectorType;
-    })
-  ) {
-    return next(
-      new HttpError(
-        "Requested connector type is not available at this station.",
-        422
-      )
-    );
-  }
-
-  const resolvedChargingSpeed = resolveChargingSpeed(chargingSpeed);
-  if (
-    !isChargingSpeedSupported(
-      station,
-      resolvedChargingSpeed,
-      typeof connectorType === "string" ? connectorType : null
-    )
-  ) {
-    return next(
-      new HttpError(
-        "Requested charging speed is not supported at this station.",
-        422
-      )
-    );
-  }
-
-  let user;
-  try {
-    user = await User.findById(sessionUserId);
-  } catch (err) {
-    return next(
-      new HttpError("Requesting ticket failed, please try again.", 500)
-    );
-  }
-
-  if (!user) {
-    return next(new HttpError("User not found.", 404));
-  }
-
-  let vehicle = null;
-  if (typeof vehicleId === "string") {
-    try {
-      vehicle = await Vehicle.findOne({ _id: vehicleId, owner: user._id });
-    } catch (err) {
-      return next(
-        new HttpError("Requesting ticket failed, please try again.", 500)
-      );
-    }
-
-    if (!vehicle) {
-      return next(new HttpError("Vehicle not found.", 404));
-    }
-  }
-
-  const resolvedTicketKwh =
-    typeof ticketKwh === "number" && Number.isFinite(ticketKwh)
-      ? ticketKwh
-      : undefined;
-
-  // Price the ticket HERE, from the station's own rate card, and freeze the result
-  // onto the document. The client never supplies or influences an amount: it can
-  // only ask what a size costs (GET /stations/:id/quote), and the answer it is
-  // shown is the same computation that is stored here.
-  //
-  // A quote that cannot be produced is not fatal — the ticket is still a valid
-  // request — but it must not be silently replaced with a guess, so the fields are
-  // simply left unset and the failure is logged.
-  let quote: TicketQuote | null = null;
-  if (resolvedTicketKwh !== undefined) {
-    const quoted = quoteTicketAmount({
-      pricing: station.pricing,
-      chargingSpeed: resolvedChargingSpeed,
-      ticketKwh: resolvedTicketKwh,
-    });
-    if (quoted.ok) {
-      quote = quoted.quote;
-    } else {
-      logger.warn(
-        { stationId, reason: quoted.reason },
-        "Could not quote a ticket at request time",
-      );
-    }
-  }
-
-  const newTicket = new ChargingTicket({
-    station: station._id,
-    user: user._id,
-    connectorType,
-    vehicle: vehicle?._id,
-    chargingSpeed: resolvedChargingSpeed,
-    ticketKwh: resolvedTicketKwh,
-    ...(quote
-      ? {
-          amountIdr: quote.amountIdr,
-          pricePerKwhIdr: quote.pricePerKwhIdr,
-          quotedAt: new Date(),
-        }
-      : {}),
-  });
-
-  const sess = await mongoose.startSession();
-  try {
-    sess.startTransaction();
-    await newTicket.save({ session: sess });
-    user.tickets.push(newTicket._id);
-    await user.save({ session: sess });
-    await sess.commitTransaction();
-  } catch (err) {
-    await sess.abortTransaction();
-    return next(
-      new HttpError("Requesting ticket failed, please try again.", 500)
-    );
-  } finally {
-    sess.endSession();
-  }
-
-  const ticketPayload = await buildChargingTicketPayload(newTicket, {
+  const ticketPayload = await buildChargingTicketPayload(ticket, {
     userId: sessionUserId,
     stationId,
   });
 
   res.status(201).json({
     message: "Charging ticket requested successfully!",
-    ticket: ticketPayload ?? newTicket.toObject({ getters: true }),
+    ticket: ticketPayload ?? ticket.toObject({ getters: true }),
   });
 };
 

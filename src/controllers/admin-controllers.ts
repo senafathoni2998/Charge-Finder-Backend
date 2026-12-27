@@ -7,7 +7,11 @@ import HttpError from "../models/http-error";
 import User from "../models/user";
 import Vehicle from "../models/vehicle";
 import ChargingTicket from "../models/charging-ticket";
+import Reservation from "../models/reservation";
+import { logger } from "../logger";
+import { clearChargingProgressTimer } from "../realtime/charging-progress";
 import { keepSignedIn } from "../services/account-session";
+import { adjustStationConnectorAvailability } from "../services/charging-ticket-service";
 import {
   deletePublicImageFile,
   getPublicImagePathFromFile,
@@ -279,7 +283,8 @@ const updateUser = async (req: Request<{ userId: string }>, res: Response, next:
  * Deletes a user and all associated data
  * 
  * @purpose Admin endpoint to completely remove a user from the system
- * @cascade Deletes all user's vehicles and charging tickets in a transaction
+ * @cascade Deletes all user's vehicles and charging tickets, gives the port of a running
+ *   session back, and cancels reservations that are not over yet
  * @transaction Uses MongoDB session to ensure atomic deletion of related data
  * @cleanup Removes user's profile image from file system after successful deletion
  * @params userId - User ID from URL params
@@ -312,38 +317,48 @@ const deleteUser = async (req: Request<{ userId: string }>, res: Response, next:
     return next(new HttpError("You can't delete your own account.", 409));
   }
 
-  const imagePath = user.image;
-
-  // Delete user and all related data in a transaction to ensure data consistency
+  let endedTickets: string[];
   try {
-    const sess = await mongoose.startSession();
-    sess.startTransaction();
-    
-    // Remove all vehicles owned by this user
-    await Vehicle.deleteMany({ owner: userId }).session(sess);
-    
-    // Remove all charging tickets associated with this user
-    await ChargingTicket.deleteMany({ user: userId }).session(sess);
-    
-    // Remove the user account
-    await user.deleteOne({ session: sess });
-    
-    await sess.commitTransaction();
+    endedTickets = await mongoose.connection.transaction(async (session) => {
+      const charging = await ChargingTicket.find({
+        user: userId,
+        chargingStatus: "IN_PROGRESS",
+      }).session(session);
+      for (const ticket of charging) {
+        if (ticket.portReserved && ticket.connectorType) {
+          await adjustStationConnectorAvailability(
+            String(ticket.station),
+            ticket.connectorType,
+            1,
+            session
+          );
+        }
+      }
+
+      await Vehicle.deleteMany({ owner: userId }).session(session);
+      await ChargingTicket.deleteMany({ user: userId }).session(session);
+      // These would keep a port free for somebody who is not coming.
+      await Reservation.updateMany(
+        { user: userId, status: "ACTIVE", endTime: { $gt: new Date() } },
+        { $set: { status: "CANCELLED" } },
+        { session }
+      );
+      await User.deleteOne({ _id: userId }).session(session);
+
+      return charging.map((ticket) => ticket.id);
+    });
   } catch (err) {
     return next(new HttpError("Deleting user failed, please try again.", 500));
   }
 
-  // Clean up profile image from file system if exists
-  if (imagePath) {
+  endedTickets.forEach(clearChargingProgressTimer);
+
+  if (user.image) {
     try {
-      await deletePublicImageFile(imagePath);
+      await deletePublicImageFile(user.image);
     } catch (err) {
-      return next(
-        new HttpError(
-          "User deleted, but removing the profile image failed.",
-          500
-        )
-      );
+      // The account is gone, so "failed" would be wrong. Only the file is left.
+      logger.error({ err, image: user.image }, "Deleting a profile image failed");
     }
   }
 

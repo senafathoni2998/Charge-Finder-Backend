@@ -94,7 +94,9 @@ router.post(
     check("chargingSpeed")
       .optional()
       .isIn(["NORMAL", "FAST", "ULTRA_FAST"]),
-    check("ticketKwh").optional().isFloat({ min: 0 }).toFloat(),
+    check("ticketKwh")
+      .isFloat({ min: MIN_TICKET_KWH, max: MAX_TICKET_KWH })
+      .toFloat(),
     idField("vehicleId").optional(),
   ],
   stationControllers.requestChargingTicket
@@ -106,6 +108,10 @@ router.post(
     idField("stationId"),
     check("connectorType").optional().isIn(["CCS2", "Type2", "CHAdeMO"]),
     idField("vehicleId").optional(),
+    check("batteryPercent")
+      .optional({ values: "null" })
+      .isFloat({ min: 0, max: 100 })
+      .toFloat(),
     check("notifyAtPercent").optional({ values: "falsy" }).isInt({ min: 1, max: 99 }),
   ],
   stationControllers.startCharging

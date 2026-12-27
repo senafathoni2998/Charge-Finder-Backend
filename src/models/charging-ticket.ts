@@ -63,5 +63,13 @@ chargingTicketSchema.index({ station: 1 });
 // Boot-time and periodic reconciliation of sessions whose in-process timer was
 // lost to a restart. Without this the sweep is a collection scan on every tick.
 chargingTicketSchema.index({ chargingStatus: 1, startedAt: 1 });
+// One running session per account, whatever gets past the check in start-charging.
+// Keep this one last: it cannot be made while an account still has two sessions from
+// before this rule, and a refused index also stops the ones after it. The sweep in
+// startup/charging-sweep.ts keeps trying.
+chargingTicketSchema.index(
+  { user: 1 },
+  { unique: true, partialFilterExpression: { chargingStatus: "IN_PROGRESS" } }
+);
 
 export default model("ChargingTicket", chargingTicketSchema);

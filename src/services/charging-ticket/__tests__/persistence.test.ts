@@ -3,33 +3,16 @@ export {};
 import {
   adjustStationConnectorAvailability,
   clearChargingStatusForUserVehicles,
-  finalizeChargingTicket,
   setActiveVehicleChargingStatus,
   setVehicleChargingStatus,
   updateVehicleBatteryPercentage,
 } from "../persistence";
 
-// Mock mongoose
-jest.mock("mongoose", () => ({
-  startSession: jest.fn(),
-}));
+// Ending a session and giving a port back are tested against a real database, in
+// src/__dbtests__/end-session.test.ts.
 
 // Mock models
-jest.mock("../../../models/charging-ticket", () => ({
-  __esModule: true,
-  default: {
-    findOneAndDelete: jest.fn(),
-  },
-}));
-
 jest.mock("../../../models/station", () => ({
-  __esModule: true,
-  default: {
-    updateOne: jest.fn(),
-  },
-}));
-
-jest.mock("../../../models/user", () => ({
   __esModule: true,
   default: {
     updateOne: jest.fn(),
@@ -52,16 +35,8 @@ jest.mock("../../vehicle-battery-service", () => ({
   }),
 }));
 
-jest.mock("../../charging-history-service", () => ({
-  recordChargingHistory: jest.fn(),
-}));
-
-const mongoose = require("mongoose");
-const ChargingTicket = require("../../../models/charging-ticket").default;
 const Station = require("../../../models/station").default;
-const User = require("../../../models/user").default;
 const Vehicle = require("../../../models/vehicle").default;
-const { recordChargingHistory } = require("../../charging-history-service");
 
 describe("charging-ticket/persistence", () => {
   beforeEach(() => {
@@ -231,20 +206,6 @@ describe("charging-ticket/persistence", () => {
       expect(result).toEqual({ ok: false, reason: "not_found" });
     });
 
-    it("increments available ports for positive delta", async () => {
-      const result = await adjustStationConnectorAvailability("station-123", "CCS2", 1);
-
-      expect(Station.updateOne).toHaveBeenCalledWith(
-        { _id: "station-123", connectors: { $elemMatch: { type: "CCS2" } } },
-        {
-          $inc: { "connectors.$.availablePorts": 1 },
-          $set: { lastUpdatedISO: expect.any(String) },
-        },
-        undefined
-      );
-      expect(result).toEqual({ ok: true });
-    });
-
     it("decrements available ports for negative delta", async () => {
       const result = await adjustStationConnectorAvailability("station-123", "CCS2", -1);
 
@@ -280,154 +241,6 @@ describe("charging-ticket/persistence", () => {
       const result = await adjustStationConnectorAvailability("station-123", "CCS2", -1);
 
       expect(result).toEqual({ ok: false, reason: "no_available_ports" });
-    });
-
-    it("returns { ok: false, reason: not_found } when increment fails", async () => {
-      Station.updateOne.mockResolvedValue({ matchedCount: 0 });
-
-      const result = await adjustStationConnectorAvailability("station-123", "CCS2", 1);
-
-      expect(result).toEqual({ ok: false, reason: "not_found" });
-    });
-  });
-
-  describe("finalizeChargingTicket", () => {
-    let mockSession: any;
-
-    beforeEach(() => {
-      mockSession = {
-        startTransaction: jest.fn(),
-        commitTransaction: jest.fn().mockResolvedValue(undefined),
-        abortTransaction: jest.fn().mockResolvedValue(undefined),
-        endSession: jest.fn(),
-      };
-      mongoose.startSession.mockResolvedValue(mockSession);
-
-      ChargingTicket.findOneAndDelete.mockReturnValue({
-        session: jest.fn().mockResolvedValue({
-          connectorType: "CCS2",
-          station: "station-123",
-          vehicle: "vehicle-789",
-          portReserved: true,
-        }),
-      });
-      User.updateOne.mockResolvedValue({ matchedCount: 1 });
-      Station.updateOne.mockResolvedValue({ matchedCount: 1 });
-      Vehicle.updateOne.mockResolvedValue({ matchedCount: 1 });
-    });
-
-    it("starts a transaction", async () => {
-      await finalizeChargingTicket("ticket-123", "user-123");
-
-      expect(mongoose.startSession).toHaveBeenCalled();
-      expect(mockSession.startTransaction).toHaveBeenCalled();
-    });
-
-    it("deletes the charging ticket", async () => {
-      await finalizeChargingTicket("ticket-123", "user-123");
-
-      expect(ChargingTicket.findOneAndDelete).toHaveBeenCalledWith({ _id: "ticket-123" });
-    });
-
-    it("removes ticket from user", async () => {
-      await finalizeChargingTicket("ticket-123", "user-123");
-
-      expect(User.updateOne).toHaveBeenCalledWith(
-        { _id: "user-123" },
-        { $pull: { tickets: "ticket-123" } },
-        { session: mockSession }
-      );
-    });
-
-    it("restores station connector availability", async () => {
-      await finalizeChargingTicket("ticket-123", "user-123");
-
-      expect(Station.updateOne).toHaveBeenCalled();
-    });
-
-    it("does NOT restore a port for a ticket that never reserved one", async () => {
-      ChargingTicket.findOneAndDelete.mockReturnValue({
-        session: jest.fn().mockResolvedValue({
-          connectorType: "CCS2",
-          station: "station-123",
-          vehicle: "vehicle-789",
-          portReserved: false,
-        }),
-      });
-
-      await finalizeChargingTicket("ticket-123", "user-123");
-
-      expect(Station.updateOne).not.toHaveBeenCalled();
-    });
-
-    it("records history and updates battery inside the transaction when options are provided", async () => {
-      await finalizeChargingTicket("ticket-123", "user-123", {
-        ticketSnapshot: { id: "ticket-123", progressPercent: 100 },
-        outcome: "COMPLETED",
-        endedAt: new Date(),
-        vehicleBatteryPercent: 87,
-      });
-
-      expect(recordChargingHistory).toHaveBeenCalledWith(
-        expect.objectContaining({
-          userId: "user-123",
-          outcome: "COMPLETED",
-          session: mockSession,
-        })
-      );
-      expect(Vehicle.updateOne).toHaveBeenCalledWith(
-        { _id: "vehicle-789" },
-        expect.objectContaining({
-          $set: expect.objectContaining({ batteryPercent: 87 }),
-        }),
-        { session: mockSession }
-      );
-    });
-
-    it("sets vehicle to IDLE", async () => {
-      await finalizeChargingTicket("ticket-123", "user-123");
-
-      expect(Vehicle.updateOne).toHaveBeenCalledWith(
-        { _id: "vehicle-789" },
-        expect.objectContaining({ $set: expect.objectContaining({ chargingStatus: "IDLE" }) }),
-        { session: mockSession }
-      );
-    });
-
-    it("commits transaction on success", async () => {
-      await finalizeChargingTicket("ticket-123", "user-123");
-
-      expect(mockSession.commitTransaction).toHaveBeenCalled();
-      expect(mockSession.endSession).toHaveBeenCalled();
-    });
-
-    it("aborts transaction on error", async () => {
-      ChargingTicket.findOneAndDelete.mockReturnValue({
-        session: jest.fn().mockRejectedValue(new Error("DB error")),
-      });
-
-      await expect(finalizeChargingTicket("ticket-123", "user-123")).rejects.toThrow("DB error");
-
-      expect(mockSession.abortTransaction).toHaveBeenCalled();
-      expect(mockSession.endSession).toHaveBeenCalled();
-    });
-
-    it("clears all user vehicles if ticket has no vehicle", async () => {
-      ChargingTicket.findOneAndDelete.mockReturnValue({
-        session: jest.fn().mockResolvedValue({
-          connectorType: "CCS2",
-          station: "station-123",
-          vehicle: null,
-        }),
-      });
-
-      await finalizeChargingTicket("ticket-123", "user-123");
-
-      expect(Vehicle.updateMany).toHaveBeenCalledWith(
-        { owner: "user-123", chargingStatus: "CHARGING" },
-        expect.any(Object),
-        { session: mockSession }
-      );
     });
   });
 });

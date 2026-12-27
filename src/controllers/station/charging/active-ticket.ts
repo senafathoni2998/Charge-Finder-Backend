@@ -93,7 +93,7 @@ const getActiveTicketForStation = async (
 
       try {
         // History + battery are written inside the finalize transaction.
-        await finalizeChargingTicket(activeTicket.id, sessionUserId, {
+        const ended = await finalizeChargingTicket(activeTicket.id, sessionUserId, {
           ticketSnapshot: completedTicket,
           outcome: "COMPLETED",
           endedAt: completedAt,
@@ -103,14 +103,16 @@ const getActiveTicketForStation = async (
               : null,
         });
         clearChargingProgressTimer(activeTicket.id);
-        broadcastChargingProgress(
-          buildChargingProgressKey(sessionUserId, stationId),
-          {
-            type: "completed",
-            ticket: null,
-            completedTicket,
-          }
-        );
+        if (ended) {
+          broadcastChargingProgress(
+            buildChargingProgressKey(sessionUserId, stationId),
+            {
+              type: "completed",
+              ticket: null,
+              completedTicket,
+            }
+          );
+        }
         activeTicket = null;
       } catch (err) {
         // If completion fails, fall back to returning the ticket.

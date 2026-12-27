@@ -29,6 +29,13 @@ jest.mock("../../controllers/auth-controllers", () => ({
   signup: (req: Request, res: Response) => mockAnswer(req, res),
 }));
 
+jest.mock("../../controllers/profile-controllers", () => ({
+  getChargingHistory: jest.fn(),
+  getProfile: jest.fn(),
+  passwordUpdate: (req: Request, res: Response) => mockAnswer(req, res),
+  profileUpdate: jest.fn(),
+}));
+
 const mockPass = (_req: Request, _res: Response, next: () => void) => next();
 jest.mock("../../middleware/authMiddleware", () => ({
   adminMiddleware: jest.fn(),
@@ -55,10 +62,16 @@ beforeAll(async () => {
   app.use(express.json());
   app.use((req, _res, next) => {
     const id = req.get("x-signed-in-as");
-    (req as { session?: unknown }).session = id ? { user: { id } } : {};
+    const passwordStamp = Number(req.get("x-password-stamp") ?? 0);
+    (req as { session?: unknown }).session = id ? { user: { id }, passwordStamp } : {};
     next();
   });
   app.use(require("../auth-routes"));
+  app.use((req, _res, next) => {
+    req.user = req.session.user;
+    next();
+  });
+  app.use("/profile", require("../profile-routes"));
   server = app.listen(0);
   await new Promise((resolve) => server.once("listening", resolve));
 });
@@ -71,23 +84,30 @@ afterAll(async () => {
 
 beforeEach(() => mockCounts.clear());
 
-const post = async (
+type Sender = { from: string; signedInAs?: string; passwordStamp?: number };
+
+const send = async (
+  method: string,
   path: string,
   body: object,
-  { from, signedInAs }: { from: string; signedInAs?: string },
+  { from, signedInAs, passwordStamp }: Sender,
 ) => {
   const { port } = server.address() as AddressInfo;
   const response = await fetch(`http://127.0.0.1:${port}${path}`, {
-    method: "POST",
+    method,
     headers: {
       "content-type": "application/json",
       "x-forwarded-for": from,
       ...(signedInAs ? { "x-signed-in-as": signedInAs } : {}),
+      ...(passwordStamp ? { "x-password-stamp": String(passwordStamp) } : {}),
     },
     body: JSON.stringify(body),
   });
   return response.status;
 };
+
+const post = (path: string, body: object, sender: Sender) =>
+  send("POST", path, body, sender);
 
 const signUp = (options: { from: string; signedInAs?: string }) =>
   post(
@@ -138,5 +158,27 @@ describe("signing in", () => {
 
   it("does not take a list of addresses", async () => {
     expect(await signIn([`${DRIVER}@gmail.com`], HOME)).toBe(422);
+  });
+});
+
+describe("changing a password", () => {
+  const change = (signedInAs: string, passwordStamp: number) =>
+    send(
+      "PATCH",
+      "/profile/update-password",
+      { userId: signedInAs, currentPassword: "rahasia", newPassword: "rahasia2" },
+      { from: HOME, signedInAs, passwordStamp },
+    );
+
+  // Requests are counted per password, so every change starts a new count for the
+  // whole account. Without a count of its own, changing it over and over would be a
+  // way around every other limit.
+  it("is counted by account, not by password", async () => {
+    for (let i = 1; i <= LIMIT; i += 1) {
+      expect(await change("account-1", i)).toBe(200);
+    }
+
+    expect(await change("account-1", LIMIT + 1)).toBe(429);
+    expect(await change("account-2", 1)).toBe(200);
   });
 });
