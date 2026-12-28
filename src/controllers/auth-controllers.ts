@@ -3,6 +3,7 @@ import HttpError from "../models/http-error";
 
 import User from "../models/user";
 import { checkAccount, startSession } from "../services/account-session";
+import { isDuplicateKeyError } from "../utils/duplicate-key";
 import { getPublicImagePathFromFile } from "../utils/image-paths";
 import { config } from "../config";
 
@@ -74,8 +75,15 @@ const signup = async (req: Request, res: Response, next: NextFunction) => {
   try {
     await newUser.save();
   } catch (err) {
-    return next(new HttpError("Signing up failed, please try again 1.", 500));
+    // Somebody took the address since we looked.
+    return next(
+      isDuplicateKeyError(err)
+        ? new HttpError("User exists already, please login instead.", 422)
+        : new HttpError("Signing up failed, please try again 1.", 500),
+    );
   }
+  // The photo belongs to the account now. A request that fails takes its own along.
+  req.file = undefined;
 
   // Generate JWT token for authentication
   let token;
@@ -163,7 +171,11 @@ const createAdmin = async (req: Request, res: Response, next: NextFunction) => {
   try {
     await newAdmin.save();
   } catch (err) {
-    return next(new HttpError("Creating admin failed, please try again.", 500));
+    return next(
+      isDuplicateKeyError(err)
+        ? new HttpError("User exists already.", 422)
+        : new HttpError("Creating admin failed, please try again.", 500),
+    );
   }
 
   const { password: _, ...userWithoutPassword } = newAdmin.toObject({
@@ -327,18 +339,6 @@ const getSession = async (req: Request, res: Response) => {
     // Signing in again does not help somebody who is suspended.
     ...(check.status === 403 ? { message: check.message } : {}),
   });
-};
-
-/**
- * Helper function to extract user from session
- *
- * @purpose Utility to get session user data from request object
- * @param req Express request object with session
- * @returns User object from session or null if not logged in
- * @note Internal helper function (not exported as route handler)
- */
-const getSessionUser = (req: Request) => {
-  return req.session?.user || null;
 };
 
 export { signup, login, logout, createAdmin, getSession };

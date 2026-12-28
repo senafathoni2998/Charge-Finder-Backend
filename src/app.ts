@@ -31,7 +31,6 @@ import {
   getStations,
   listStationReviews,
 } from "./controllers/station-controllers";
-import vehicle from "./models/vehicle";
 import { ensureAdminUser } from "./startup/ensure-admin";
 import { ensureStationsSeeded } from "./startup/ensure-stations";
 import { ensureDemoData } from "./startup/ensure-demo-data";

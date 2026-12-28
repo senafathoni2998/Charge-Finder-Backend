@@ -40,7 +40,9 @@ const refuses = async (
     (entry: any) =>
       entry.route?.path === path && entry.route.methods[method.toLowerCase()],
   );
-  const req = { body: value === undefined ? {} : { [field]: value } };
+  const [name, inner] = field.split(".");
+  const sent = inner ? { [inner]: value } : value;
+  const req = { body: value === undefined ? {} : { [name]: sent } };
   for (const { handle } of layer.route.stack) {
     if (typeof handle.run === "function") {
       await handle.run(req);
@@ -48,10 +50,16 @@ const refuses = async (
   }
   return validationResult(req as never)
     .array()
-    .some((error) => "path" in error && error.path === field);
+    .some(
+      (error) =>
+        "path" in error &&
+        (error.path === field || error.path.startsWith(`${field}[`)),
+    );
 };
 
 const REQUIRED = [
+  ["PATCH", "admin", "/users/:userId", "userId"],
+  ["DELETE", "admin", "/users/:userId", "userId"],
   ["POST", "reservations", "/", "stationId"],
   ["GET", "reservations", "/availability", "stationId"],
   ["GET", "reservations", "/station/:stationId", "stationId"],
@@ -178,5 +186,57 @@ describe("the size of a ticket", () => {
 
   it.each([0.1, 20, 500, "12.5"])("accepts %p", async (value) => {
     expect(await refuses(buy, "ticketKwh", value)).toBe(false);
+  });
+});
+
+describe("cars in requests", () => {
+  const ADD = ["POST", "vehicles", "/add-vehicle"] as const;
+  const UPDATE = ["PATCH", "vehicles", "/update-vehicle"] as const;
+
+  describe.each([ADD, UPDATE])("%s /%s%s", (...route) => {
+    it.each([
+      ["name", "", "nothing"],
+      ["name", "   ", "only spaces"],
+      ["name", ["Ioniq"], "a list"],
+      ["connector_type", [], "no plugs"],
+      ["connector_type", ["Tesla"], "a plug that no station here has"],
+      ["connector_type", "CCS2", "one plug as text"],
+      ["connector_type", [["CCS2"]], "a list in a list"],
+      ["min_power", -1, "less than no power"],
+      ["min_power", 1001, "more than any charger gives"],
+      ["min_power", "fast", "a word"],
+      ["min_power", [7], "a list"],
+      ["batteryCapacity", -1, "less than nothing"],
+      ["batteryCapacity", 100000, "a hundred thousand kWh"],
+    ])("refuses %s %j, %s", async (field, value, _why) => {
+      expect(await refuses(route, field, value)).toBe(true);
+    });
+
+    it.each([
+      ["name", "Ioniq 5"],
+      ["connector_type", ["CCS2", "Type2", "CHAdeMO"]],
+      ["min_power", 0],
+      ["min_power", 350],
+      ["batteryCapacity", 72.6],
+      // How the app says that it is not known any more.
+      ["batteryCapacity", 0],
+    ])("accepts %s %j", async (field, value) => {
+      expect(await refuses(route, field, value)).toBe(false);
+    });
+  });
+
+  it.each(["name", "connector_type", "min_power"])("needs %s for a new one", async (field) => {
+    expect(await refuses(ADD, field, undefined)).toBe(true);
+    expect(await refuses(UPDATE, field, undefined)).toBe(false);
+  });
+});
+
+describe("what can be emptied", () => {
+  it.each([
+    [["PATCH", "admin", "/users/:userId"], "region", ""],
+    [["PATCH", "stations", "/update-station"], "pricing.fastPerKwh", null],
+    [["PATCH", "stations", "/update-station"], "pricing.ultraFastPerKwh", null],
+  ] as const)("%j %s", async (route, field, value) => {
+    expect(await refuses(route, field, value)).toBe(false);
   });
 });

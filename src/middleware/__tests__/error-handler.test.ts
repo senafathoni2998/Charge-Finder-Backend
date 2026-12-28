@@ -1,3 +1,7 @@
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
 import { errorHandler, notFoundHandler } from "../error-handler";
 import HttpError from "../../models/http-error";
 import { NotFoundError } from "../../errors";
@@ -9,6 +13,14 @@ const buildRes = () => {
   res.json = jest.fn().mockReturnValue(res);
   res.headersSent = false;
   return res;
+};
+
+const waitFor = async (ready: () => boolean) => {
+  const end = Date.now() + 2000;
+  while (!ready()) {
+    if (Date.now() > end) throw new Error("It did not happen.");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
 };
 
 describe("error-handler middleware", () => {
@@ -97,6 +109,16 @@ describe("error-handler middleware", () => {
       const res = buildRes();
       errorHandler(new HttpError("Logout failed", 503), {} as any, res, jest.fn());
       expect(res.json).toHaveBeenCalledWith({ message: "Logout failed" });
+    });
+
+    // multer stores it before the rest of the request is looked at.
+    it("deletes the photo of a request that is refused", async () => {
+      const photo = path.join(mkdtempSync(path.join(tmpdir(), "photo-")), "a.png");
+      writeFileSync(photo, "picture");
+
+      errorHandler(new HttpError("nope", 422), { file: { path: photo } } as any, buildRes(), jest.fn());
+
+      await waitFor(() => !existsSync(photo));
     });
 
     it("delegates to next when headers are already sent", () => {

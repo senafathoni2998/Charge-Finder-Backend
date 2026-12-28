@@ -12,10 +12,10 @@ import Reservation from "../models/reservation";
 import StationCheckIn from "../models/station-check-in";
 import StationReview from "../models/station-review";
 import Trip from "../models/trip";
-import { logger } from "../logger";
 import { clearChargingProgressTimer } from "../realtime/charging-progress";
 import { keepSignedIn } from "../services/account-session";
 import { adjustStationConnectorAvailability } from "../services/charging-ticket-service";
+import { isDuplicateKeyError } from "../utils/duplicate-key";
 import {
   deletePublicImageFile,
   getPublicImagePathFromFile,
@@ -123,7 +123,11 @@ const createUser = async (req: Request, res: Response, next: NextFunction) => {
   try {
     await newUser.save();
   } catch (err) {
-    return next(new HttpError("Creating user failed, please try again.", 500));
+    return next(
+      isDuplicateKeyError(err)
+        ? new HttpError("User exists already.", 422)
+        : new HttpError("Creating user failed, please try again.", 500)
+    );
   }
 
   // Remove password from response object
@@ -251,7 +255,11 @@ const updateUser = async (req: Request<{ userId: string }>, res: Response, next:
   try {
     await user.save();
   } catch (err) {
-    return next(new HttpError("Updating user failed, please try again.", 500));
+    return next(
+      isDuplicateKeyError(err)
+        ? new HttpError("Email is already in use.", 422)
+        : new HttpError("Updating user failed, please try again.", 500)
+    );
   }
 
   if (ownAccount && typeof password === "string") {
@@ -260,16 +268,7 @@ const updateUser = async (req: Request<{ userId: string }>, res: Response, next:
 
   // Clean up old profile image if it was replaced
   if (req.file && previousImagePath && previousImagePath !== nextImagePath) {
-    try {
-      await deletePublicImageFile(previousImagePath);
-    } catch (err) {
-      return next(
-        new HttpError(
-          "User updated, but removing the previous image failed.",
-          500
-        )
-      );
-    }
+    await deletePublicImageFile(previousImagePath);
   }
 
   // Remove password from response
@@ -329,6 +328,7 @@ const deleteUser = async (req: Request<{ userId: string }>, res: Response, next:
         user: userId,
         chargingStatus: "IN_PROGRESS",
       }).session(session);
+      await ChargingTicket.deleteMany({ user: userId }).session(session);
       for (const ticket of charging) {
         if (ticket.portReserved && ticket.connectorType) {
           await adjustStationConnectorAvailability(
@@ -341,7 +341,6 @@ const deleteUser = async (req: Request<{ userId: string }>, res: Response, next:
       }
 
       await Vehicle.deleteMany({ owner: userId }).session(session);
-      await ChargingTicket.deleteMany({ user: userId }).session(session);
       await ChargingHistory.deleteMany({ user: userId }).session(session);
       await Reservation.deleteMany({ user: userId }).session(session);
       await Trip.deleteMany({ user: userId }).session(session);
@@ -373,12 +372,7 @@ const deleteUser = async (req: Request<{ userId: string }>, res: Response, next:
   endedTickets.forEach(clearChargingProgressTimer);
 
   if (user.image) {
-    try {
-      await deletePublicImageFile(user.image);
-    } catch (err) {
-      // The account is gone, so "failed" would be wrong. Only the file is left.
-      logger.error({ err, image: user.image }, "Deleting a profile image failed");
-    }
+    await deletePublicImageFile(user.image);
   }
 
   res.status(200).json({ message: "User deleted successfully!" });

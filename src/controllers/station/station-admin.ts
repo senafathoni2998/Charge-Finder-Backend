@@ -1,26 +1,24 @@
-import fs from "fs";
 import { Request, Response, NextFunction } from "express";
 import { validationResult } from "express-validator";
+import mongoose, { type ClientSession } from "mongoose";
 
-import HttpError from "../../models/http-error";
+import HttpError, { toHttpError } from "../../models/http-error";
 import Station, { toGeoPoint } from "../../models/station";
+import { possibleFreePorts } from "../../services/free-ports";
 import { invalidateStation } from "../../services/station-cache";
+import { isDuplicateKeyError } from "../../utils/duplicate-key";
 import {
   deletePublicImageFile,
   getPublicImagePathFromFile,
 } from "../../utils/image-paths";
 
-// multer writes the uploaded feature image to disk BEFORE validators/controllers
-// run. On any path that returns without persisting it (validation failure, missing
-// station, DB error), delete the orphaned file so failed uploads don't accumulate.
-const cleanupUploadedFile = async (file?: Express.Multer.File) => {
-  if (!file?.path) return;
-  try {
-    await fs.promises.unlink(file.path);
-  } catch {
-    // Best-effort — a leftover temp file must not turn one failure into another.
-  }
-};
+const saveError = (err: unknown, failure: string) =>
+  isDuplicateKeyError(err)
+    ? new HttpError(
+        "There is a station with this name at this address already.",
+        409
+      )
+    : toHttpError(err, failure);
 
 /**
  * Creates a new charging station
@@ -33,7 +31,6 @@ const cleanupUploadedFile = async (file?: Express.Multer.File) => {
 const addStation = async (req: Request, res: Response, next: NextFunction) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
-    await cleanupUploadedFile(req.file);
     return next(
       new HttpError("Invalid inputs passed, please check your data.", 422)
     );
@@ -74,10 +71,7 @@ const addStation = async (req: Request, res: Response, next: NextFunction) => {
   try {
     await newStation.save();
   } catch (err) {
-    await cleanupUploadedFile(req.file);
-    return next(
-      new HttpError("Creating station failed, please try again.", 500)
-    );
+    return next(saveError(err, "Creating station failed, please try again."));
   }
 
   res.status(201).json({
@@ -86,28 +80,8 @@ const addStation = async (req: Request, res: Response, next: NextFunction) => {
   });
 };
 
-/**
- * Updates an existing charging station's information
- * 
- * @purpose Admin endpoint to modify station details, availability, pricing, etc.
- * @validates Validates input and checks station exists
- * @body stationId, name, lat, lng, address, connectors, status, lastUpdatedISO, photos, pricing, amenities, notes (all optional except stationId)
- * @returns JSON response with updated station details
- * @note All fields are optional except stationId - only provided fields are updated
- */
-const updateStation = async (
-  req: Request,
-  res: Response,
-  next: NextFunction
-) => {
-  const errors = validationResult(req);
-  if (!errors.isEmpty()) {
-    await cleanupUploadedFile(req.file);
-    return next(
-      new HttpError("Invalid inputs passed, please check your data.", 422)
-    );
-  }
-
+/** Changes what the request names, and answers the station with the photo it had. */
+const changeStation = async (req: Request, session: ClientSession) => {
   const {
     stationId,
     name,
@@ -124,32 +98,16 @@ const updateStation = async (
     removeFeaturedImage,
   } = req.body;
 
-  let station;
-  try {
-    station = await Station.findById(stationId);
-  } catch (err) {
-    await cleanupUploadedFile(req.file);
-    return next(
-      new HttpError("Updating station failed, please try again.", 500)
-    );
-  }
-
+  const station = await Station.findById(stationId).session(session);
   if (!station) {
-    await cleanupUploadedFile(req.file);
-    return next(new HttpError("Station not found.", 404));
+    throw new HttpError("Station not found.", 404);
   }
 
-  // Feature image: a new upload replaces the current one; an explicit
-  // removeFeaturedImage flag clears it. In both cases the previous file is
-  // deleted from disk after the save succeeds (mirrors the profile-image flow).
   const previousImagePath = station.featuredImage;
-  let imageReplacedOrRemoved = false;
   if (req.file) {
     station.featuredImage = getPublicImagePathFromFile(req.file);
-    imageReplacedOrRemoved = true;
   } else if (removeFeaturedImage === true) {
     station.featuredImage = null;
-    imageReplacedOrRemoved = true;
   }
 
   if (typeof name === "string") {
@@ -173,8 +131,14 @@ const updateStation = async (
     station.address = address;
   }
 
+  // People plug in and leave while the form is open, so the free ports in it can be
+  // more than there are. Fewer is allowed: that is how a broken port is closed.
   if (Array.isArray(connectors)) {
-    station.set("connectors", connectors);
+    const free = await possibleFreePorts(station._id, connectors, session);
+    station.set(
+      "connectors",
+      connectors.map((row, i) => ({ ...row, availablePorts: free[i] }))
+    );
   }
 
   if (status === "AVAILABLE" || status === "BUSY" || status === "OFFLINE") {
@@ -189,23 +153,12 @@ const updateStation = async (
     station.set("photos", photos);
   }
 
-  // Merge, don't assign. The admin form has no inputs for the fast/ultra-fast
-  // tiers, so it submits a pricing object with only currency + perKwh — and a
-  // wholesale assignment therefore deleted both premium rates on every save.
-  // FAST and ULTRA_FAST sessions then billed at the base rate, with no way to
-  // restore the values through the UI. A field is only overwritten when the
-  // request actually carries it.
-  if (pricing !== undefined && pricing !== null) {
-    const current = station.pricing as
-      | (Record<string, unknown> & { toObject?: () => Record<string, unknown> })
-      | undefined
-      | null;
-    const currentPlain =
-      current && typeof current.toObject === "function"
-        ? current.toObject()
-        : (current ?? {});
-
-    station.pricing = { ...currentPlain, ...pricing };
+  // A price that is left out stays, and null takes it away.
+  if (pricing) {
+    const merged = { ...station.toObject().pricing, ...pricing };
+    station.pricing = Object.fromEntries(
+      Object.entries(merged).filter(([, price]) => price !== null)
+    ) as typeof merged;
   }
 
   if (Array.isArray(amenities)) {
@@ -216,30 +169,46 @@ const updateStation = async (
     station.notes = notes;
   }
 
-  try {
-    await station.save();
-  } catch (err) {
-    await cleanupUploadedFile(req.file);
+  await station.save({ session });
+  return { station, previousImagePath };
+};
+
+/**
+ * Updates an existing charging station's information
+ * 
+ * @purpose Admin endpoint to modify station details, availability, pricing, etc.
+ * @validates Validates input and checks station exists
+ * @body stationId, name, lat, lng, address, connectors, status, lastUpdatedISO, photos, pricing, amenities, notes (all optional except stationId)
+ * @returns JSON response with updated station details
+ * @note All fields are optional except stationId - only provided fields are updated
+ */
+const updateStation = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
     return next(
-      new HttpError("Updating station failed, please try again.", 500)
+      new HttpError("Invalid inputs passed, please check your data.", 422)
     );
   }
 
-  // Best-effort cleanup of the replaced/removed image. A failure here must not
-  // fail the request — the station was already updated successfully.
-  if (
-    imageReplacedOrRemoved &&
-    previousImagePath &&
-    previousImagePath !== station.featuredImage
-  ) {
-    try {
-      await deletePublicImageFile(previousImagePath);
-    } catch (err) {
-      // Ignore — orphaned files are harmless and not worth a 500 here.
-    }
+  let changed: Awaited<ReturnType<typeof changeStation>>;
+  try {
+    changed = await mongoose.connection.transaction((session) =>
+      changeStation(req, session)
+    );
+  } catch (err) {
+    return next(saveError(err, "Updating station failed, please try again."));
   }
 
-  await invalidateStation(stationId);
+  const { station, previousImagePath } = changed;
+  if (previousImagePath && previousImagePath !== station.featuredImage) {
+    await deletePublicImageFile(previousImagePath);
+  }
+
+  await invalidateStation(station.id);
 
   res.status(200).json({
     message: "Station updated successfully!",
@@ -293,13 +262,8 @@ const deleteStation = async (
     );
   }
 
-  // Best-effort removal of the station's feature image from disk.
   if (featuredImagePath) {
-    try {
-      await deletePublicImageFile(featuredImagePath);
-    } catch (err) {
-      // Ignore — a leftover file must not fail an otherwise-successful delete.
-    }
+    await deletePublicImageFile(featuredImagePath);
   }
 
   await invalidateStation(stationId);

@@ -63,6 +63,7 @@ const lean = (resolved: unknown) => ({
 const findListChain = (resolved: unknown) => {
   const q: any = {};
   q.sort = jest.fn(() => q);
+  q.limit = jest.fn(() => q);
   q.populate = jest.fn(() => q);
   q.lean = jest.fn(() => Promise.resolve(resolved));
   return q;

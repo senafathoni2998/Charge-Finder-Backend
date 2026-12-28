@@ -3,6 +3,7 @@ import type { Request, Response, NextFunction } from "express";
 import HttpError from "../models/http-error";
 import { NotFoundError } from "../errors";
 import { logger } from "../logger";
+import { deleteImageFile } from "../utils/image-paths";
 
 const UNKNOWN_ERROR = "An unknown error occurred!";
 
@@ -25,12 +26,17 @@ export const notFoundHandler = (
  */
 export const errorHandler = (
   error: any,
-  _req: Request,
+  req: Request,
   res: Response,
   next: NextFunction,
 ) => {
   if (res.headersSent) {
     return next(error);
+  }
+
+  // A photo is stored before anything has looked at the rest of the request.
+  if (req.file) {
+    void deleteImageFile(req.file.path);
   }
 
   let status = 500;

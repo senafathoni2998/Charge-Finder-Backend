@@ -4,11 +4,24 @@ import { adminMiddleware } from "../middleware/authMiddleware";
 import { fileUpload } from "../middleware/fileUpload";
 import { normalizeStationBody } from "../middleware/normalizeStationBody";
 import { MAX_TICKET_KWH, MIN_TICKET_KWH } from "../services/payment/pricing";
-import { idField } from "./validators";
+import { connectorTypeField, idField, numberField } from "./validators";
 
 const router = express.Router();
 
 const stationControllers = require("../controllers/station-controllers");
+
+const connectorFields = [
+  connectorTypeField("connectors.*.type"),
+  numberField("connectors.*.powerKW", 0),
+  numberField("connectors.*.ports", 0),
+  numberField("connectors.*.availablePorts", 0),
+];
+
+// Null takes the price away again.
+const fasterPriceFields = [
+  numberField("pricing.fastPerKwh", 0).optional({ values: "null" }),
+  numberField("pricing.ultraFastPerKwh", 0).optional({ values: "null" }),
+];
 
 router.post(
   "/add-station",
@@ -23,10 +36,7 @@ router.post(
     check("lng").not().isEmpty(),
     check("address").not().isEmpty(),
     check("connectors").isArray({ min: 1 }),
-    check("connectors.*.type").isIn(["CCS2", "Type2", "CHAdeMO"]),
-    check("connectors.*.powerKW").not().isEmpty(),
-    check("connectors.*.ports").not().isEmpty(),
-    check("connectors.*.availablePorts").not().isEmpty(),
+    ...connectorFields,
     check("status").isIn(["AVAILABLE", "BUSY", "OFFLINE"]),
     check("lastUpdatedISO").not().isEmpty(),
     check("photos").optional().isArray(),
@@ -37,8 +47,7 @@ router.post(
     // perKwh is the required, always-charged rate and is now the basis of a real
     // server-side quote, so it gets at least the guard the optional tiers already had.
     check("pricing.perKwh").isFloat({ min: 0 }).toFloat(),
-    check("pricing.fastPerKwh").optional().isFloat({ min: 0 }).toFloat(),
-    check("pricing.ultraFastPerKwh").optional().isFloat({ min: 0 }).toFloat(),
+    ...fasterPriceFields,
     check("amenities").optional().isArray(),
     // `values: "null"` so an explicit null counts as absent. Bare .optional()
     // skips only undefined, which made a client sending notes:null fail
@@ -60,12 +69,7 @@ router.patch(
     check("lng").optional().not().isEmpty(),
     check("address").optional().not().isEmpty(),
     check("connectors").optional().isArray({ min: 1 }),
-    check("connectors.*.type")
-      .optional()
-      .isIn(["CCS2", "Type2", "CHAdeMO"]),
-    check("connectors.*.powerKW").optional().not().isEmpty(),
-    check("connectors.*.ports").optional().not().isEmpty(),
-    check("connectors.*.availablePorts").optional().not().isEmpty(),
+    ...connectorFields,
     check("status").optional().isIn(["AVAILABLE", "BUSY", "OFFLINE"]),
     check("lastUpdatedISO").optional().not().isEmpty(),
     check("photos").optional().isArray(),
@@ -74,8 +78,7 @@ router.patch(
     check("pricing").optional().not().isEmpty(),
     check("pricing.currency").optional().not().isEmpty(),
     check("pricing.perKwh").optional().isFloat({ min: 0 }).toFloat(),
-    check("pricing.fastPerKwh").optional().isFloat({ min: 0 }).toFloat(),
-    check("pricing.ultraFastPerKwh").optional().isFloat({ min: 0 }).toFloat(),
+    ...fasterPriceFields,
     check("amenities").optional().isArray(),
     // `values: "null"` so an explicit null counts as absent. Bare .optional()
     // skips only undefined, which made a client sending notes:null fail

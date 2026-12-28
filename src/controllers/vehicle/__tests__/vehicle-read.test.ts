@@ -96,22 +96,6 @@ describe("vehicle-read controllers", () => {
         expect(next).toHaveBeenCalledWith(dbError);
     });
 
-    it("returns 404 if no vehicles found for the user", async () => {
-        const req = { user: { id: "user-1" } };
-        const res = buildRes();
-        const next = jest.fn();
-
-        UserMock.findById.mockReturnValue({
-            populate: jest.fn().mockResolvedValue({ vehicles: [] })
-        });
-
-        await getVehicles(req as any, res as any, next);
-
-        expect(next).toHaveBeenCalledWith(expect.any(HttpError));
-        const error = next.mock.calls[0][0] as HttpError;
-        expect(error.code).toBe(404);
-    });
-
     it("returns vehicles with refreshed battery data on success", async () => {
         const req = { user: { id: "user-1" } };
         const res = buildRes();

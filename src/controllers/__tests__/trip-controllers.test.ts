@@ -316,7 +316,7 @@ describe("getMyTrips", () => {
 
   it("returns the caller's trips", async () => {
     TripMock.find.mockReturnValue({
-      sort: () => ({ lean: () => Promise.resolve([{ _id: "t1" }, { _id: "t2" }]) }),
+      sort: () => ({ limit: () => lean([{ _id: "t1" }, { _id: "t2" }]) }),
     });
     const res = buildRes();
     const next = jest.fn();

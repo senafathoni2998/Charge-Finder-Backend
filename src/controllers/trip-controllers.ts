@@ -22,6 +22,8 @@ type SessionReq<P = Request["params"]> = Request<P> & {
 const CONNECTOR_TYPES = ["CCS2", "Type2", "CHAdeMO"];
 // Bound the candidate-station geo query so a very long trip can't scan the world.
 const MAX_CANDIDATE_STATIONS = 1000;
+// Saving one costs nothing, and all of them end up in one answer.
+const MAX_LISTED = 100;
 
 const resolveSessionUser = (req: SessionReq) => {
   const user = req.user ?? req.session?.user;
@@ -457,7 +459,10 @@ const getMyTrips = async (req: SessionReq, res: Response, next: NextFunction) =>
 
   let trips;
   try {
-    trips = await Trip.find({ user: userId }).sort({ createdAt: -1 }).lean();
+    trips = await Trip.find({ user: userId })
+      .sort({ createdAt: -1 })
+      .limit(MAX_LISTED)
+      .lean();
   } catch (err) {
     return next(new HttpError("Fetching trips failed, please try again later.", 500));
   }

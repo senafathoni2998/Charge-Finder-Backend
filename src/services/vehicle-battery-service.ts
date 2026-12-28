@@ -151,7 +151,7 @@ const buildBatteryUpdate = (
     typeof snapshot.batteryPercent !== "number" ||
     !Number.isFinite(snapshot.batteryPercent)
   ) {
-    return { updatedSnapshot: snapshot, update: null };
+    return { updatedSnapshot: snapshot, update: null, lastUpdatedAt: null };
   }
 
   const currentPercent = clampBatteryPercent(snapshot.batteryPercent);
@@ -214,7 +214,7 @@ const buildBatteryUpdate = (
       }
     : null;
 
-  return { updatedSnapshot, update };
+  return { updatedSnapshot, update, lastUpdatedAt };
 };
 
 export const refreshVehicleBatterySnapshots = async (
@@ -226,17 +226,24 @@ export const refreshVehicleBatterySnapshots = async (
 
   const nowMs = Date.now();
   const updates: {
-    updateOne: { filter: { _id: string }; update: { $set: Record<string, unknown> } };
+    updateOne: {
+      filter: { _id: string; lastBatteryUpdatedAt: Date | null };
+      update: { $set: Record<string, unknown> };
+    };
   }[] = [];
 
   const updatedSnapshots = snapshots.map((snapshot) => {
-    const { updatedSnapshot, update } = buildBatteryUpdate(snapshot, nowMs);
+    const { updatedSnapshot, update, lastUpdatedAt } = buildBatteryUpdate(
+      snapshot,
+      nowMs
+    );
     const vehicleId = resolveVehicleId(snapshot);
 
     if (update && vehicleId) {
       updates.push({
         updateOne: {
-          filter: { _id: vehicleId },
+          // Unless the car has changed since it was read, by starting to charge for one.
+          filter: { _id: vehicleId, lastBatteryUpdatedAt: lastUpdatedAt },
           update: { $set: update },
         },
       });

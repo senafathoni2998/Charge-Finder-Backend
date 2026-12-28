@@ -1,3 +1,6 @@
+import { promises } from "node:fs";
+import path from "node:path";
+
 import mongoose, { Types } from "mongoose";
 
 import ChargingHistory from "../models/charging-history";
@@ -19,7 +22,6 @@ import {
 import { finalizeChargingTicket } from "../services/charging-ticket-service";
 import { recomputeStationTrust } from "../services/station-check-in-service";
 import type { CheckInOutcome } from "../services/station-trust";
-import { deletePublicImageFile } from "../utils/image-paths";
 import {
   afterNextRead,
   call,
@@ -31,11 +33,6 @@ import {
   portsOf,
   useTestDatabase,
 } from "./helpers";
-
-jest.mock("../utils/image-paths", () => ({
-  ...jest.requireActual("../utils/image-paths"),
-  deletePublicImageFile: jest.fn(),
-}));
 
 useTestDatabase();
 
@@ -254,12 +251,12 @@ describe("deleting a user", () => {
 
   it("is done even when their photo cannot be removed", async () => {
     const error = jest.spyOn(logger, "error").mockImplementation(() => {});
-    (deletePublicImageFile as jest.Mock).mockRejectedValueOnce(new Error("EACCES"));
+    const removeFile = jest.spyOn(promises, "rm").mockRejectedValueOnce(new Error("EACCES"));
     const user = await makeUser({ image: "uploads/images/a.png" });
 
     expect((await remove(user)).status).toBe(200);
 
-    expect(deletePublicImageFile).toHaveBeenCalledWith("uploads/images/a.png");
+    expect(removeFile).toHaveBeenCalledWith(path.resolve("uploads/images/a.png"), { force: true });
     expect(await User.countDocuments({ _id: user._id })).toBe(0);
     expect(error).toHaveBeenCalledWith(
       expect.objectContaining({ err: expect.any(Error) }),

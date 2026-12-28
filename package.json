@@ -8,6 +8,7 @@
     "start": "node dist/app.js",
     "backfill:battery-capacity": "ts-node --files src/scripts/backfill-battery-capacity.ts",
     "backfill:station-location": "ts-node --files src/scripts/backfill-station-location.ts",
+    "clean:deleted-accounts": "ts-node --files src/scripts/clean-deleted-accounts.ts",
     "typecheck": "tsc --noEmit",
     "test": "jest",
     "test:ci": "jest --ci --runInBand",

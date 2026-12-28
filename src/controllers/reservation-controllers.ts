@@ -20,6 +20,9 @@ type SessionReq<P = Request["params"]> = Request<P> & {
   user?: { id: string; role?: "admin" | "user" };
 };
 
+// Making one costs nothing, and all of them end up in one answer.
+const MAX_LISTED = 100;
+
 const resolveSessionUser = (req: SessionReq) => {
   const user = req.user ?? req.session?.user;
   return {
@@ -219,6 +222,7 @@ const getMyReservations = async (
   try {
     reservations = await Reservation.find(filter)
       .sort({ startTime: upcoming ? 1 : -1 })
+      .limit(MAX_LISTED)
       .populate("station", "name address")
       .populate("vehicle", "name")
       .lean();

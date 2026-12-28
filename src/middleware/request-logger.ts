@@ -3,6 +3,11 @@ import pinoHttp from "pino-http";
 
 import { logger } from "../logger";
 
+const REQUEST_ID = /^[\w.:-]{1,100}$/;
+
+/** Together with the address of the person, a log of these is a log of where they were. */
+const withoutPlace = (url: string) => url.replace(/([?&](?:lat|lng)=)[^&]*/g, "$1*");
+
 /**
  * Per-request structured logging with a correlation id.
  *
@@ -19,10 +24,12 @@ export const requestLogger = pinoHttp({
 
   genReqId: (req, res) => {
     // Honour an upstream id when a proxy already assigned one, so a trace is not
-    // broken at our edge.
+    // broken at our edge. Anybody can send one, so it has to look like an id.
     const existing = req.headers["x-request-id"];
     const id =
-      typeof existing === "string" && existing.trim() ? existing : randomUUID();
+      typeof existing === "string" && REQUEST_ID.test(existing)
+        ? existing
+        : randomUUID();
     res.setHeader("X-Request-Id", id);
     return id;
   },
@@ -54,7 +61,7 @@ export const requestLogger = pinoHttp({
     req: (req) => ({
       id: req.id,
       method: req.method,
-      url: req.url,
+      url: withoutPlace(req.url),
     }),
     res: (res) => ({ statusCode: res.statusCode }),
   },

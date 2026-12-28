@@ -352,7 +352,7 @@ describe("createOrUpdateStationReview", () => {
       { $set: { rating: 5, comment: "Great" } },
       expect.objectContaining({
         upsert: true,
-        new: true,
+        returnDocument: "after",
         includeResultMetadata: true,
         runValidators: true,
         setDefaultsOnInsert: true,

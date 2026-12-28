@@ -42,7 +42,7 @@ router.patch(
   [
     check("userId").not().isEmpty(),
     check("name").optional().not().isEmpty(),
-    check("region").optional().not().isEmpty(),
+    check("region").optional().isString(),
   ],
   profileControllers.profileUpdate
 );

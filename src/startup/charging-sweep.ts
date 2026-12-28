@@ -3,51 +3,23 @@ import mongoose, { type Types } from "mongoose";
 import ChargingTicket from "../models/charging-ticket";
 import Station from "../models/station";
 import { logger } from "../logger";
+import { possibleFreePorts } from "../services/free-ports";
 import { reconcileChargingTickets } from "./reconcile-charging";
-
-type Row = { ports: number; availablePorts: number };
-
-const total = (numbers: number[]) => numbers.reduce((sum, n) => sum + n, 0);
-
-/** The free ports of each row of one connector type, as many as can be true. */
-const possibleFree = (rows: Row[], inUse: number): number[] => {
-  const free = rows.map(({ ports, availablePorts }) =>
-    Math.min(Math.max(availablePorts, 0), ports)
-  );
-  const room = Math.max(0, total(rows.map(({ ports }) => ports)) - inUse);
-  let excess = Math.max(0, total(free) - room);
-  return free.map((count) => {
-    const cut = Math.min(count, excess);
-    excess -= cut;
-    return count - cut;
-  });
-};
 
 const repairStation = (stationId: Types.ObjectId) =>
   mongoose.connection.transaction(async (session) => {
     const station = await Station.findById(stationId, { connectors: 1 })
       .session(session)
       .lean();
-    const running = await ChargingTicket.find(
-      { station: stationId, chargingStatus: "IN_PROGRESS", portReserved: true },
-      { connectorType: 1 }
-    )
-      .session(session)
-      .lean();
-
     const connectors = station?.connectors ?? [];
-    const corrections: Record<string, number> = {};
-    for (const type of new Set(connectors.map((row) => row.type))) {
-      const rows = connectors.flatMap((row, at) =>
-        row.type === type ? [{ ...row, at }] : []
-      );
-      const inUse = running.filter((ticket) => ticket.connectorType === type).length;
-      possibleFree(rows, inUse).forEach((free, i) => {
-        if (free !== rows[i].availablePorts) {
-          corrections[`connectors.${rows[i].at}.availablePorts`] = free;
-        }
-      });
-    }
+    const free = await possibleFreePorts(stationId, connectors, session);
+    const corrections = Object.fromEntries(
+      free.flatMap((count, i) =>
+        count === connectors[i].availablePorts
+          ? []
+          : [[`connectors.${i}.availablePorts`, count]]
+      )
+    );
 
     if (Object.keys(corrections).length === 0) {
       return false;
@@ -63,9 +35,6 @@ const repairStation = (stationId: Types.ObjectId) =>
 /**
  * Puts port counts right that cannot be true: below zero, or more free than the
  * running sessions leave. Answers how many stations were wrong.
- *
- * It never adds a port. A lower count is not a mistake we can see: an admin may have
- * closed a broken port, and the demo stations are partly taken on purpose.
  */
 export const repairStationPorts = async (): Promise<number> => {
   const withSessions = await ChargingTicket.distinct("station", {

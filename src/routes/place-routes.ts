@@ -3,6 +3,7 @@ import { check } from "express-validator";
 
 import { getAddress, searchPlaces } from "../controllers/place-controllers";
 import { createRateLimitMiddleware } from "../middleware/rateLimit";
+import { numberField } from "./validators";
 
 const router = express.Router();
 
@@ -24,13 +25,10 @@ router.post(
   searchPlaces,
 );
 
-const coordinate = (name: string, limit: number) =>
-  check(name)
-    .not()
-    .isArray()
-    .bail()
-    .isFloat({ min: -limit, max: limit });
-
-router.post("/at", [coordinate("lat", 90), coordinate("lng", 180)], getAddress);
+router.post(
+  "/at",
+  [numberField("lat", -90, 90), numberField("lng", -180, 180)],
+  getAddress,
+);
 
 module.exports = router;

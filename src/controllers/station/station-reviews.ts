@@ -68,7 +68,7 @@ const upsertReview = async (
   update: Record<string, unknown>
 ) => {
   const writeOptions = {
-    new: true,
+    returnDocument: "after" as const,
     setDefaultsOnInsert: true,
     runValidators: true,
     includeResultMetadata: true as const,

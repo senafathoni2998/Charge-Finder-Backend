@@ -9,7 +9,6 @@ import {
   getPublicImagePathFromFile,
 } from "../utils/image-paths";
 
-const jwt = require("jsonwebtoken");
 const bcrypt = require("bcryptjs");
 const { validationResult } = require("express-validator");
 
@@ -228,8 +227,10 @@ const profileUpdate = async (
   // This allows partial updates - user can update just name, just region, or both
   user.name = name || user.name;
   
-  // Update region only if provided (same logic as name)
-  user.region = region || user.region;
+  // Update region only if provided. Unlike the name it may be empty
+  if (typeof region === "string") {
+    user.region = region;
+  }
   
   // Handle profile image update
   // Check if a new image file was uploaded via multer middleware
@@ -260,21 +261,9 @@ const profileUpdate = async (
   // 2. User had a previous image (previousImagePath exists)
   // 3. The new path is different from old path (image actually changed)
   if (req.file && previousImagePath && previousImagePath !== nextImagePath) {
-    try {
-      // Delete the old image file from the file system
-      // This prevents accumulation of unused image files
-      await deletePublicImageFile(previousImagePath);
-    } catch (err) {
-      // If image deletion fails, still report success
-      // The profile WAS updated, just the old image wasn't cleaned up
-      // This is not critical enough to fail the entire request
-      return next(
-        new HttpError(
-          "Profile updated, but removing the previous image failed.",
-          500
-        )
-      );
-    }
+    // Delete the old image file from the file system
+    // This prevents accumulation of unused image files
+    await deletePublicImageFile(previousImagePath);
   }
 
   // Send success response

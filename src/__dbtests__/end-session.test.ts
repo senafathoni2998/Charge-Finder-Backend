@@ -4,6 +4,7 @@ import User from "../models/user";
 import Vehicle from "../models/vehicle";
 import { cancelCharging } from "../controllers/station/charging/cancel-charging";
 import { completeCharging } from "../controllers/station/charging/complete-charging";
+import { updateStation } from "../controllers/station-controllers";
 import {
   adjustStationConnectorAvailability,
   finalizeChargingTicket,
@@ -94,6 +95,21 @@ describe("ending a charging session", () => {
     expect((await User.findById(user._id).lean())?.tickets).toHaveLength(1);
     expect((await portsOf(station._id))?.[0]).toBe("CCS2 3/4");
     expect((await Vehicle.findById(vehicle._id).lean())?.chargingStatus).toBe("CHARGING");
+  });
+
+  // An admin took one of the two ports away while both were in use. The first one to stop
+  // then left a free port behind, with the other car still on it.
+  it("gives back no port that somebody else still uses", async () => {
+    const station = await makeStation({ connectors: [connector("CCS2", 2, 2)] });
+    const [first, second] = [await makeCharging(station._id), await makeCharging(station._id)];
+    await call(updateStation, {
+      body: { stationId: station.id, connectors: [connector("CCS2", 0, 1)] },
+    });
+
+    await finalizeChargingTicket(first.ticket.id, first.user.id, ending(first.ticket));
+    expect(await portsOf(station._id)).toEqual(["CCS2 0/1"]);
+    await finalizeChargingTicket(second.ticket.id, second.user.id, ending(second.ticket));
+    expect(await portsOf(station._id)).toEqual(["CCS2 1/1"]);
   });
 
   it("gives no port back for a ticket that never had one", async () => {

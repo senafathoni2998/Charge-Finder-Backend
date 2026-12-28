@@ -42,18 +42,18 @@ The frontend authenticates against this API using session cookies and subscribes
 | Area | Library / Version |
 |---|---|
 | Runtime | Node.js 24 LTS |
-| Language | TypeScript `^5.9.3` |
-| Web framework | Express `^5.2.1`, body-parser `^2.2.1` |
-| Database | MongoDB via Mongoose `^9.1.1` |
-| Sessions & cache | Redis `^5.10.0`, express-session `^1.18.2`, connect-redis `^7.1.1` |
-| Realtime | ws `^8.19.0` |
+| Language | TypeScript `^6.0.3` |
+| Web framework | Express `^5.3.0`, body-parser `^2.4.0` |
+| Database | MongoDB via Mongoose `^9.13.1` |
+| Sessions & cache | Redis (client `^6.4.0`), express-session `^1.19.0`, connect-redis `^10.0.0` |
+| Realtime | ws `^8.23.1` |
 | Auth | jsonwebtoken `^9.0.3`, bcryptjs `^3.0.3` |
-| Validation | express-validator `^7.3.1`, zod `^4.4.3` |
-| Uploads | multer `^2.0.2`, uuid `^13.0.0` |
-| Logging | pino `^10.3.1` |
-| Config | dotenv `^17.2.3` |
-| Testing | Jest `^30.2.0`, ts-jest `^29.4.6` |
-| Tooling | ts-node `^10.9.2`, nodemon `^3.1.11` |
+| Validation | express-validator `^7.3.2`, zod `^4.6.7` |
+| Uploads | multer `^2.5.0`, uuid `^14.0.3` |
+| Logging | pino `^10.4.0` |
+| Config | dotenv `^18.0.10` |
+| Testing | Jest `^30.5.2`, ts-jest `^29.4.15` |
+| Tooling | ts-node `^10.9.2`, nodemon `^3.1.14` |
 
 ## Architecture
 
@@ -108,7 +108,7 @@ src/
 ├── session/               # Redis client + express-session store
 ├── startup/               # Idempotent seeding (admin, stations, demo data) + seed data, and the
 │                          #   5-minute sweep that ends stranded sessions and corrects port counts
-├── scripts/               # One-off backfill migrations
+├── scripts/               # One-off migrations and clean-ups
 ├── utils/                 # geo helpers, mongo-uri builder, image paths
 └── types/                 # Ambient type augmentation (session shape, etc.)
 ```
@@ -381,6 +381,9 @@ Every test file makes a database of its own with a random name (`cf_test_...`) a
 | `test:db` | `jest --config jest.db.config.js` | Tests against a real MongoDB replica set (needs `TEST_MONGO_URI`) |
 | `backfill:battery-capacity` | `ts-node --files src/scripts/backfill-battery-capacity.ts` | One-off: set default vehicle battery capacity (arg or `BATTERY_CAPACITY_DEFAULT`; accepts a number or `'null'`) |
 | `backfill:station-location` | `ts-node --files src/scripts/backfill-station-location.ts` | One-off: populate GeoJSON `location` on stations and sync the 2dsphere index |
+| `clean:deleted-accounts` | `ts-node --files src/scripts/clean-deleted-accounts.ts` | One-off: delete what earlier versions left behind of deleted accounts. Only counts, unless called with `-- --delete`. Make a backup first |
+
+In the Docker image, which has no TypeScript, the same scripts are `node dist/scripts/<name>.js`.
 
 ## Deployment
 

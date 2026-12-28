@@ -4,6 +4,7 @@ import ChargingTicket from "../../models/charging-ticket";
 import Station from "../../models/station";
 import User from "../../models/user";
 import Vehicle from "../../models/vehicle";
+import { possibleFreePorts } from "../free-ports";
 import { calculateBatteryStatus } from "../vehicle-battery-service";
 import { clampBatteryPercent } from "./battery";
 import { resolveId } from "./snapshot";
@@ -144,6 +145,8 @@ const adjustStationConnectorAvailability = async (
       : { ok: false, reason: "no_available_ports" };
   }
 
+  // A port comes back when its ticket is gone. A ticket that is still there counts as
+  // somebody using it.
   // A station can list one type twice, and a port only fits where one is missing.
   // $elemMatch cannot compare two fields, so look first.
   const station = await Station.findById(stationId, { connectors: 1 }, options).lean();
@@ -156,10 +159,19 @@ const adjustStationConnectorAvailability = async (
     return { ok: false, reason: "not_found" };
   }
 
+  // An admin can have taken ports away from under the cars that are still charging.
+  const { availablePorts } = station.connectors[row];
+  const free = await possibleFreePorts(
+    station._id,
+    station.connectors.map((item, i) =>
+      i === row ? { ...item, availablePorts: availablePorts + delta } : item
+    ),
+    session
+  );
   const field = `connectors.${row}.availablePorts`;
   const returned = await Station.updateOne(
-    { _id: stationId, [field]: station.connectors[row].availablePorts },
-    { $inc: { [field]: delta }, $set },
+    { _id: stationId, [field]: availablePorts },
+    { $set: { ...$set, [field]: free[row] } },
     options
   );
   return returned.matchedCount > 0

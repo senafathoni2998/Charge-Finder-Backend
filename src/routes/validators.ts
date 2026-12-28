@@ -17,3 +17,17 @@ export const idField = (name: string) => check(name).isString().isMongoId();
  */
 export const emailField = () =>
   check("email").isString().normalizeEmail().isEmail();
+
+/** The same for an address from somewhere else. Null when it is none. */
+export const storedEmail = async (email: string): Promise<string | null> => {
+  const body = { email };
+  const result = await emailField().run({ body });
+  return result.isEmpty() ? body.email : null;
+};
+
+/** A number, also as text, but not in a list: the library looks inside that too. */
+export const numberField = (name: string, min: number, max?: number) =>
+  check(name).not().isArray().isFloat({ min, max }).toFloat();
+
+export const connectorTypeField = (name: string) =>
+  check(name).isString().isIn(["CCS2", "Type2", "CHAdeMO"]);

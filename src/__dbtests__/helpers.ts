@@ -135,8 +135,8 @@ export const portsOf = async (stationId: unknown) => {
  * in the middle of what is being tested. Needs jest.restoreAllMocks() afterwards.
  */
 export const afterNextRead = (
-  model: { find: unknown; findById: unknown },
-  method: "find" | "findById",
+  model: { find: unknown; findOne: unknown; findById: unknown },
+  method: "find" | "findOne" | "findById",
   event: () => Promise<unknown>,
 ) => {
   const read = (model[method] as (...args: unknown[]) => { exec: () => Promise<unknown> })
@@ -163,11 +163,13 @@ export const call = async (
     body = {},
     params = {},
     query = {},
+    file,
   }: {
     user?: { _id: Types.ObjectId };
     body?: Record<string, unknown>;
     params?: Record<string, unknown>;
     query?: Record<string, unknown>;
+    file?: { destination: string; filename: string };
   },
 ) => {
   let answer: { status: number; body: any } | null = null;
@@ -182,7 +184,8 @@ export const call = async (
     if (!(err instanceof HttpError)) throw err;
     answer = { status: err.code, body: { message: err.message } };
   };
-  const req = { user: user && { id: String(user._id) }, body, params, query };
+  const who = user && { id: String(user._id) };
+  const req = { user: who, session: { user: who }, body, params, query, file };
   await handler(req as never, res as never, next as never);
   if (!answer) throw new Error("The controller did not answer.");
   return answer as { status: number; body: any };

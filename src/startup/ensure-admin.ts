@@ -1,6 +1,7 @@
 import bcrypt from "bcryptjs";
 import User from "../models/user";
 import { logger } from "../logger";
+import { storedEmail } from "../routes/validators";
 
 type AdminSeedConfig = {
   email: string;
@@ -9,17 +10,29 @@ type AdminSeedConfig = {
   region: string;
 };
 
-function getAdminSeedConfig(): AdminSeedConfig | null {
-  const email = process.env.ADMIN_EMAIL;
-  const password = process.env.ADMIN_PASSWORD;
+async function getAdminSeedConfig(): Promise<AdminSeedConfig | null> {
+  const { ADMIN_EMAIL, ADMIN_PASSWORD } = process.env;
 
-  if (!email || !password) {
+  if (!ADMIN_EMAIL || !ADMIN_PASSWORD) {
+    logger.warn(
+      "No admin user found and ADMIN_EMAIL/ADMIN_PASSWORD not set. Skipping admin creation."
+    );
+    return null;
+  }
+
+  // Signing in looks for this spelling, and refuses a shorter password. An admin with
+  // anything else could never sign in.
+  const email = await storedEmail(ADMIN_EMAIL.trim());
+  if (!email || ADMIN_PASSWORD.length < 6) {
+    logger.warn(
+      "ADMIN_EMAIL has to be an email address, and ADMIN_PASSWORD at least 6 characters. Skipping admin creation."
+    );
     return null;
   }
 
   return {
     email,
-    password,
+    password: ADMIN_PASSWORD,
     name: process.env.ADMIN_NAME || "Admin",
     region: process.env.ADMIN_REGION || "",
   };
@@ -36,11 +49,8 @@ export async function ensureAdminUser() {
       return;
     }
 
-    const seedConfig = getAdminSeedConfig();
+    const seedConfig = await getAdminSeedConfig();
     if (!seedConfig) {
-      logger.warn(
-        "No admin user found and ADMIN_EMAIL/ADMIN_PASSWORD not set. Skipping admin creation."
-      );
       return;
     }
 

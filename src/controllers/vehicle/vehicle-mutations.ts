@@ -1,13 +1,29 @@
 import { Request, Response, NextFunction } from "express";
 import { validationResult } from "express-validator";
-import mongoose from "mongoose";
+import mongoose, { type ClientSession } from "mongoose";
 
-import HttpError from "../../models/http-error";
+import HttpError, { toHttpError } from "../../models/http-error";
 import Vehicle from "../../models/vehicle";
 import User from "../../models/user";
-import { logger } from "../../logger";
 
 const MAX_VEHICLES_PER_USER = 3;
+
+/** This vehicle, or why this person cannot change it. */
+const findOwnVehicle = async (
+  vehicleId: string,
+  userId: string,
+  notTheirs: string,
+  session: ClientSession | null = null
+) => {
+  const vehicle = await Vehicle.findById(vehicleId).session(session);
+  if (!vehicle) {
+    throw new HttpError("Vehicle not found.", 404);
+  }
+  if (vehicle.owner.toString() !== userId) {
+    throw new HttpError(notTheirs, 403);
+  }
+  return vehicle;
+};
 
 /**
  * Adds a new vehicle to a user's account
@@ -40,57 +56,39 @@ const addNewVehicle = async (
   }
   const { name, connector_type, min_power, batteryCapacity } = req.body;
 
-  let user;
+  let newVehicle;
   try {
-    user = await User.findById(ownerId);
+    newVehicle = await mongoose.connection.transaction(async (session) => {
+      const count = await Vehicle.countDocuments({ owner: ownerId }).session(session);
+      if (count >= MAX_VEHICLES_PER_USER) {
+        throw new HttpError(
+          `Vehicle limit reached. Max ${MAX_VEHICLES_PER_USER} vehicles allowed.`,
+          422
+        );
+      }
+
+      const vehicle = new Vehicle({
+        name,
+        connector_type,
+        min_power,
+        batteryCapacity,
+        owner: ownerId,
+      });
+      await vehicle.save({ session });
+
+      // Two at the same time meet here, and then the second one counts again.
+      const { matchedCount } = await User.updateOne(
+        { _id: ownerId },
+        { $push: { vehicles: vehicle._id } },
+        { session }
+      );
+      if (matchedCount === 0) {
+        throw new HttpError("User does not exist, please signup instead.", 422);
+      }
+      return vehicle;
+    });
   } catch (err) {
-    return next(new HttpError("Signing up failed, please try again.", 500));
-  }
-
-  if (!user) {
-    return next(
-      new HttpError("User does not exist, please signup instead.", 422)
-    );
-  }
-
-  // Enforce vehicle limit per user
-  let existingVehicleCount = 0;
-  try {
-    existingVehicleCount = await Vehicle.countDocuments({ owner: user._id });
-  } catch (err) {
-    return next(new HttpError("Creating vehicle failed, please try again.", 500));
-  }
-
-  if (existingVehicleCount >= MAX_VEHICLES_PER_USER) {
-    return next(
-      new HttpError(
-        `Vehicle limit reached. Max ${MAX_VEHICLES_PER_USER} vehicles allowed.`,
-        422
-      )
-    );
-  }
-
-  const newVehicle = new Vehicle({
-    name,
-    connector_type,
-    min_power,
-    owner: user._id,
-  });
-  if (typeof batteryCapacity === "number" && Number.isFinite(batteryCapacity)) {
-    newVehicle.batteryCapacity = batteryCapacity;
-  }
-
-  // Create vehicle and update user in a transaction for data consistency
-  try {
-    const sess = await mongoose.startSession();
-    sess.startTransaction();
-    await newVehicle.save({ session: sess });
-    user.vehicles.push(newVehicle._id);
-    await user.save({ session: sess });
-    await sess.commitTransaction();
-  } catch (err) {
-    logger.error({ err }, "Failed to create vehicle");
-    return next(new HttpError("Creating place failed, please try again.", 500));
+    return next(toHttpError(err, "Creating vehicle failed, please try again."));
   }
 
   res
@@ -135,20 +133,13 @@ const updateVehicle = async (
 
   let vehicle;
   try {
-    vehicle = await Vehicle.findById(vehicleId);
-  } catch (err) {
-    return next(
-      new HttpError("Updating vehicle failed, please try again.", 500)
+    vehicle = await findOwnVehicle(
+      vehicleId,
+      effectiveUserId,
+      "Not authorized to update this vehicle."
     );
-  }
-
-  if (!vehicle) {
-    return next(new HttpError("Vehicle not found.", 404));
-  }
-
-  // Verify ownership before allowing update
-  if (vehicle.owner.toString() !== effectiveUserId) {
-    return next(new HttpError("Not authorized to update this vehicle.", 403));
+  } catch (err) {
+    return next(toHttpError(err, "Updating vehicle failed, please try again."));
   }
 
   if (typeof name === "string") {
@@ -216,56 +207,30 @@ const setActiveVehicle = async (
     return next(new HttpError("Not authorized to update this vehicle.", 403));
   }
 
-  let vehicle;
-  try {
-    vehicle = await Vehicle.findById(vehicleId);
-  } catch (err) {
-    return next(
-      new HttpError("Updating vehicle failed, please try again.", 500)
-    );
-  }
-
-  if (!vehicle) {
-    return next(new HttpError("Vehicle not found.", 404));
-  }
-
-  if (vehicle.owner.toString() !== effectiveUserId) {
-    return next(new HttpError("Not authorized to update this vehicle.", 403));
-  }
-
   const nextActive = typeof active === "boolean" ? active : true;
 
-  // When activating, deactivate all other vehicles in a transaction
-  if (nextActive) {
-    const sess = await mongoose.startSession();
-    sess.startTransaction();
-    try {
-      await Vehicle.updateMany(
-        { owner: effectiveUserId, _id: { $ne: vehicle._id }, active: true },
-        { $set: { active: false } },
-        { session: sess }
+  let vehicle;
+  try {
+    vehicle = await mongoose.connection.transaction(async (session) => {
+      const chosen = await findOwnVehicle(
+        vehicleId,
+        effectiveUserId,
+        "Not authorized to update this vehicle.",
+        session
       );
-      vehicle.active = true;
-      vehicle.lastBatteryUpdatedAt = new Date();
-      await vehicle.save({ session: sess });
-      await sess.commitTransaction();
-    } catch (err) {
-      await sess.abortTransaction();
-      return next(
-        new HttpError("Updating vehicle failed, please try again.", 500)
-      );
-    } finally {
-      sess.endSession();
-    }
-  } else {
-    vehicle.active = false;
-    try {
-      await vehicle.save();
-    } catch (err) {
-      return next(
-        new HttpError("Updating vehicle failed, please try again.", 500)
-      );
-    }
+      if (nextActive) {
+        await Vehicle.updateMany(
+          { owner: effectiveUserId, _id: { $ne: chosen._id }, active: true },
+          { $set: { active: false } },
+          { session }
+        );
+        chosen.lastBatteryUpdatedAt = new Date();
+      }
+      chosen.active = nextActive;
+      return chosen.save({ session });
+    });
+  } catch (err) {
+    return next(toHttpError(err, "Updating vehicle failed, please try again."));
   }
 
   res.status(200).json({
@@ -308,50 +273,23 @@ const deleteVehicle = async (
     return next(new HttpError("Not authorized to delete this vehicle.", 403));
   }
 
-  let vehicle;
   try {
-    vehicle = await Vehicle.findById(vehicleId);
+    await mongoose.connection.transaction(async (session) => {
+      const vehicle = await findOwnVehicle(
+        vehicleId,
+        effectiveUserId,
+        "Not authorized to delete this vehicle.",
+        session
+      );
+      await vehicle.deleteOne({ session });
+      await User.updateOne(
+        { _id: vehicle.owner },
+        { $pull: { vehicles: vehicle._id } },
+        { session }
+      );
+    });
   } catch (err) {
-    return next(
-      new HttpError("Deleting vehicle failed, please try again.", 500)
-    );
-  }
-
-  if (!vehicle) {
-    return next(new HttpError("Vehicle not found.", 404));
-  }
-
-  if (vehicle.owner.toString() !== effectiveUserId) {
-    return next(new HttpError("Not authorized to delete this vehicle.", 403));
-  }
-
-  let user;
-  try {
-    user = await User.findById(vehicle.owner);
-  } catch (err) {
-    return next(
-      new HttpError("Deleting vehicle failed, please try again.", 500)
-    );
-  }
-
-  if (!user) {
-    return next(new HttpError("User not found.", 404));
-  }
-
-  // Delete vehicle and update user in a transaction to maintain referential integrity
-  try {
-    const sess = await mongoose.startSession();
-    sess.startTransaction();
-    await vehicle.deleteOne({ session: sess });
-    user.vehicles = user.vehicles.filter(
-      (id: mongoose.Types.ObjectId) => id.toString() !== vehicle._id.toString()
-    );
-    await user.save({ session: sess });
-    await sess.commitTransaction();
-  } catch (err) {
-    return next(
-      new HttpError("Deleting vehicle failed, please try again.", 500)
-    );
+    return next(toHttpError(err, "Deleting vehicle failed, please try again."));
   }
 
   res.status(200).json({ message: "Vehicle deleted successfully!" });
