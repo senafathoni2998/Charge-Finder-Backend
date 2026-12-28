@@ -51,7 +51,8 @@ const extend = (session: Partial<SessionData>, role: SessionUser["role"]) => {
  * Starts the time of a session over while somebody uses it, once an hour.
  *
  * Not with every answer, as the session library can do by itself. An answer that took a
- * while would put the cookie of a session back that has ended meanwhile.
+ * while would put the cookie of a session back that has ended meanwhile, in place of the
+ * one from signing in again.
  */
 const keepGoing = (session: Partial<SessionData>, role: SessionUser["role"]) => {
   const isOld = Date.now() - (session.extendedAt ?? 0) >= HOUR_MS;

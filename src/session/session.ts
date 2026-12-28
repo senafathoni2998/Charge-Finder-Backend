@@ -8,9 +8,38 @@ import { logger } from "../logger";
 // connect-redis 8+ exposes RedisStore as a named export. Stay on 10.x: 11 dropped
 // its CommonJS build, and this backend still compiles to CommonJS.
 
+/**
+ * Lets a session that has ended stay that way.
+ *
+ * An answer can take longer than the session behind it lasts. Somebody signs out, and the
+ * answer that was still on its way would store the session again, for whoever has its
+ * cookie. So one that came out of Redis only goes back while it is still in there.
+ */
+class SessionStore extends RedisStore {
+  private readonly fromRedis = new WeakSet<object>();
+
+  createSession(...args: Parameters<RedisStore["createSession"]>) {
+    const known = super.createSession(...args);
+    this.fromRedis.add(known);
+    return known;
+  }
+
+  async set(...args: Parameters<RedisStore["set"]>): Promise<void> {
+    const [sid, data, done] = args;
+    // It has just begun.
+    if (!this.fromRedis.has(data)) return super.set(...args);
+    await redisClient
+      .set(this.prefix + sid, JSON.stringify(data), {
+        condition: "XX",
+        expiration: { type: "PX", value: Number(data.cookie.expires) - Date.now() },
+      })
+      .then(() => done?.(), done);
+  }
+}
+
 const withSession = session({
   name: "sid",
-  store: new RedisStore({
+  store: new SessionStore({
     client: redisClient,
     prefix: "sess:",
   }),
