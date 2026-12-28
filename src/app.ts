@@ -37,6 +37,7 @@ import { ensureStationsSeeded } from "./startup/ensure-stations";
 import { ensureDemoData } from "./startup/ensure-demo-data";
 import { refreshStaleTrust } from "./services/station-check-in-service";
 import { ensureVehicleBatteryDefaults } from "./services/vehicle-battery-service";
+import { sweepPayments } from "./services/payment/payments";
 import { sweepCharging } from "./startup/charging-sweep";
 import { createShutdownHandler } from "./startup/shutdown";
 import { requestLogger } from "./middleware/request-logger";
@@ -54,6 +55,7 @@ const vehicleRoutes = require("./routes/vehicle-routes");
 const stationRoutes = require("./routes/station-routes");
 const reservationRoutes = require("./routes/reservation-routes");
 const tripRoutes = require("./routes/trip-routes");
+const paymentRoutes = require("./routes/payment-routes");
 const placeRoutes = require("./routes/place-routes");
 
 const app = express();
@@ -199,6 +201,9 @@ app.use("/api", rateLimitMiddleware);
 
 app.use("/api/auth", authRoutes);
 
+// Midtrans cannot sign in. See payment-controllers.ts for why that is all right.
+app.use("/api/payments", paymentRoutes);
+
 // Public stations list (no login required). Someone who is signed in also sees where
 // they are charging, so the session still has to be checked.
 app.get("/api/stations", optionalAuthMiddleware, getStations);
@@ -257,11 +262,13 @@ const start = async () => {
   // process. Until this ran, a restart left every in-flight session
   // IN_PROGRESS forever with its connector port still reserved.
   await sweepCharging();
+  await sweepPayments();
   // ...and again on a schedule, so a session stranded *during* uptime (a
   // failed tick, a lost timer) is also released rather than waiting for the
   // next deploy.
   const reconcileTimer = setInterval(() => {
     void sweepCharging();
+    void sweepPayments();
     void refreshStaleTrust();
   }, RECONCILE_INTERVAL_MS);
   reconcileTimer.unref?.();

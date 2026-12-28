@@ -151,6 +151,12 @@ router.post(
 );
 
 router.post(
+  "/cancel-ticket",
+  [idField("stationId")],
+  stationControllers.cancelTicket
+);
+
+router.post(
   "/cancel-charging",
   [idField("stationId")],
   stationControllers.cancelCharging

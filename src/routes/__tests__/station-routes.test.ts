@@ -21,6 +21,7 @@ jest.mock("../../controllers/station-controllers", () => ({
   updateChargingProgress: jest.fn(),
   completeCharging: jest.fn(),
   cancelCharging: jest.fn(),
+  cancelTicket: jest.fn(),
   getActiveTicketForStation: jest.fn(),
   getTicketQuote: jest.fn(),
   createStationCheckIn: jest.fn(),
@@ -282,9 +283,9 @@ describe("station-routes", () => {
   });
 
   describe("total route count", () => {
-    it("has exactly 17 routes", () => {
+    it("has exactly 18 routes", () => {
       const routeCount = stationRoutes.stack.filter((layer: any) => layer.route).length;
-      expect(routeCount).toBe(17);
+      expect(routeCount).toBe(18);
     });
   });
 

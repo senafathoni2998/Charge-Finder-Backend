@@ -23,6 +23,8 @@ const chargingHistorySchema = new Schema(
     amountIdr: { type: Number, min: 0 },
     pricePerKwhIdr: { type: Number, min: 0 },
     serviceFeeIdr: { type: Number, min: 0 },
+    // How it was paid, as Midtrans calls it. Without it the payment was a simulation.
+    paymentMethod: { type: String },
     startedAt: { type: Date },
     endedAt: { type: Date, required: true },
     outcome: { type: String, enum: ["COMPLETED", "CANCELLED"], required: true },

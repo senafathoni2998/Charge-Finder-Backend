@@ -12,6 +12,7 @@ export {
   updateChargingProgress,
   completeCharging,
   cancelCharging,
+  cancelTicket,
 } from "./station/station-charging";
 export {
   getStations,

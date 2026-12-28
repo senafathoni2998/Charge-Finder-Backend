@@ -1,13 +1,21 @@
 import { Request, Response, NextFunction } from "express";
 import { validationResult } from "express-validator";
-import mongoose, { type ClientSession } from "mongoose";
+import mongoose, { Types, type ClientSession } from "mongoose";
 
+import { logger } from "../../../logger";
 import HttpError, { toHttpError } from "../../../models/http-error";
 import Station from "../../../models/station";
 import User from "../../../models/user";
 import ChargingTicket from "../../../models/charging-ticket";
 import Vehicle from "../../../models/vehicle";
 import { buildChargingTicketPayload } from "../../../services/charging-ticket-service";
+import { isPaymentOn } from "../../../services/payment/midtrans";
+import {
+  checkOpenPayments,
+  dropTickets,
+  openPaymentPage,
+  requirePayment,
+} from "../../../services/payment/payments";
 import { quoteTicketAmount } from "../../../services/payment/pricing";
 import { onlyAtSamples } from "../../../services/real-stations";
 import {
@@ -100,9 +108,9 @@ const sellTicket = async (request: TicketRequest, session: ClientSession) => {
     );
   }
 
+  const theirs = { user: userId, station: stationId };
   const current = await ChargingTicket.find({
-    user: userId,
-    station: stationId,
+    ...theirs,
     status: { $in: ["REQUESTED", "PAID"] },
   })
     .select({ status: 1, chargingStatus: 1 })
@@ -115,20 +123,9 @@ const sellTicket = async (request: TicketRequest, session: ClientSession) => {
   }
 
   // Left alone, the unused ticket came back once the new one was used up.
-  const replaced = current.map((ticket) => ticket._id);
-  if (replaced.length) {
-    await ChargingTicket.updateMany(
-      { _id: { $in: replaced } },
-      { $set: { status: "CANCELLED" } },
-      { session }
-    );
-    await User.updateOne(
-      { _id: userId },
-      { $pull: { tickets: { $in: replaced } } },
-      { session }
-    );
-  }
+  await dropTickets(theirs, "", session);
 
+  const payment = isPaymentOn() ? new Types.ObjectId() : undefined;
   const [ticket] = await ChargingTicket.create(
     [
       {
@@ -142,10 +139,18 @@ const sellTicket = async (request: TicketRequest, session: ClientSession) => {
         pricePerKwhIdr: quoted.quote.pricePerKwhIdr,
         serviceFeeIdr: quoted.quote.serviceFeeIdr,
         quotedAt: new Date(),
+        payment,
       },
     ],
     { session }
   );
+  if (payment) {
+    const { amountIdr } = quoted.quote;
+    await requirePayment(
+      { _id: payment, ticket: ticket._id, user: userId, station: station._id, amountIdr },
+      session
+    );
+  }
   // Two purchases at once both write here, so the second one starts over and finds
   // the ticket of the first.
   const account = await User.updateOne(
@@ -157,7 +162,7 @@ const sellTicket = async (request: TicketRequest, session: ClientSession) => {
     throw new HttpError("User not found.", 404);
   }
 
-  return ticket;
+  return { ticket, stationName: station.name };
 };
 
 /**
@@ -169,7 +174,8 @@ const sellTicket = async (request: TicketRequest, session: ClientSession) => {
  * @transaction Replaces the user's unused ticket for this station, and adds the new one
  * @body stationId, ticketKwh, connectorType, vehicleId (optional), chargingSpeed, expectedAmountIdr (optional)
  * @returns JSON response with created ticket details
- * @note This creates a REQUESTED ticket - user must call startCharging to begin
+ * @note This creates a REQUESTED ticket - user must call startCharging to begin. With
+ *   MIDTRANS_SERVER_KEY set it has a `payment` with a `url`, and has to be paid there first
  */
 const requestChargingTicket = async (
   req: Request & { user?: { id: string } },
@@ -190,11 +196,25 @@ const requestChargingTicket = async (
     return next(new HttpError("Authentication required.", 401));
   }
 
-  let ticket: Awaited<ReturnType<typeof sellTicket>>;
   try {
-    ticket = await mongoose.connection.transaction((session) =>
+    await checkOpenPayments(sessionUserId, stationId);
+  } catch (err) {
+    // Then the page to pay on cannot be opened either, and that says so.
+    logger.warn({ err }, "Checking the payment of an earlier ticket failed");
+  }
+
+  let ticket: Awaited<ReturnType<typeof sellTicket>>["ticket"];
+  try {
+    const sold = await mongoose.connection.transaction((session) =>
       sellTicket({ ...req.body, userId: sessionUserId }, session)
     );
+    ticket = sold.ticket;
+    if (ticket.payment) {
+      await openPaymentPage(ticket.payment, {
+        kwh: ticket.ticketKwh,
+        stationName: sold.stationName,
+      });
+    }
   } catch (err) {
     return next(
       toHttpError(err, "Requesting ticket failed, please try again.")

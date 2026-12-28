@@ -8,6 +8,7 @@ import User from "../models/user";
 import Vehicle from "../models/vehicle";
 import ChargingHistory from "../models/charging-history";
 import ChargingTicket from "../models/charging-ticket";
+import Payment from "../models/payment";
 import Reservation from "../models/reservation";
 import StationCheckIn from "../models/station-check-in";
 import StationReview from "../models/station-review";
@@ -15,6 +16,7 @@ import Trip from "../models/trip";
 import { clearChargingProgressTimer } from "../realtime/charging-progress";
 import { keepSignedIn } from "../services/account-session";
 import { adjustStationConnectorAvailability } from "../services/charging-ticket-service";
+import { dropTickets, payBack } from "../services/payment/payments";
 import { findStationIssues } from "../services/station-issues";
 import { isDuplicateKeyError } from "../utils/duplicate-key";
 import {
@@ -301,7 +303,8 @@ const updateUser = async (req: Request<{ userId: string }>, res: Response, next:
  * @purpose Admin endpoint to completely remove a user from the system
  * @cascade Deletes the user's vehicles, charging tickets, charging history, reservations
  *   and trips, and gives the port of a running session back. Reviews and condition
- *   reports stay without a name, and the reports without the reporter's position
+ *   reports stay without a name, and the reports without the reporter's position. What
+ *   was paid stays too, without who paid it, and goes back for a ticket that was not used
  * @transaction Uses MongoDB session to ensure atomic deletion of related data
  * @cleanup Removes user's profile image from file system after successful deletion
  * @params userId - User ID from URL params
@@ -334,9 +337,11 @@ const deleteUser = async (req: Request<{ userId: string }>, res: Response, next:
     return next(new HttpError("You can't delete your own account.", 409));
   }
 
-  let endedTickets: string[];
+  let ended: { tickets: string[]; due: mongoose.Types.ObjectId[] };
   try {
-    endedTickets = await mongoose.connection.transaction(async (session) => {
+    ended = await mongoose.connection.transaction(async (session) => {
+      const { due } = await dropTickets({ user: userId }, "The account is gone.", session);
+      await Payment.updateMany({ user: userId }, { $unset: { user: 1 } }, { session });
       const charging = await ChargingTicket.find({
         user: userId,
         chargingStatus: "IN_PROGRESS",
@@ -376,13 +381,14 @@ const deleteUser = async (req: Request<{ userId: string }>, res: Response, next:
 
       await User.deleteOne({ _id: userId }).session(session);
 
-      return charging.map((ticket) => ticket.id);
+      return { tickets: charging.map((ticket) => ticket.id), due };
     });
   } catch (err) {
     return next(new HttpError("Deleting user failed, please try again.", 500, err));
   }
 
-  endedTickets.forEach(clearChargingProgressTimer);
+  ended.tickets.forEach(clearChargingProgressTimer);
+  for (const payment of ended.due) await payBack(payment);
 
   if (user.image) {
     await deletePublicImageFile(user.image);

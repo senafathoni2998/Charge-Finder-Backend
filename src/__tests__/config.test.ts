@@ -42,3 +42,31 @@ describe("TRUST_PROXY_HOPS", () => {
     expect(configWith(env as Record<string, string>).trustProxyHops).toBe(hops);
   });
 });
+
+describe("payments", () => {
+  const KEY = { MIDTRANS_SERVER_KEY: "SB-Mid-server-x", APP_URL: "https://app.test" };
+
+  // Whatever the key is, there is no real money behind these addresses.
+  it("only ever go to the test mode of Midtrans", () => {
+    expect(configWith(KEY).midtrans).toEqual({
+      serverKey: "SB-Mid-server-x",
+      snapUrl: "https://app.sandbox.midtrans.com",
+      apiUrl: "https://api.sandbox.midtrans.com",
+    });
+    expect(() => configWith({ ...KEY, MIDTRANS_URL: "https://api.midtrans.com" })).toThrow(
+      "MIDTRANS_URL",
+    );
+    expect(
+      configWith({ ...KEY, MIDTRANS_URL: "http://127.0.0.1:9000" }).midtrans.apiUrl,
+    ).toBe("http://127.0.0.1:9000");
+  });
+
+  it("are off without a key, as in the template", () => {
+    expect(configWith({ MIDTRANS_SERVER_KEY: "" }).midtrans.serverKey).toBeUndefined();
+  });
+
+  // Whoever has paid would be sent to nowhere.
+  it("need to know where people come back to", () => {
+    expect(() => configWith({ ...KEY, APP_URL: "" })).toThrow("APP_URL");
+  });
+});

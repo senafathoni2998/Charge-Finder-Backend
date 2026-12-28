@@ -7,6 +7,7 @@ import ChargingTicket from "../../models/charging-ticket";
 import Reservation from "../../models/reservation";
 import Station, { toGeoPoint } from "../../models/station";
 import { possibleFreePorts } from "../../services/free-ports";
+import { dropTickets, payBack } from "../../services/payment/payments";
 import { forgetRealStations } from "../../services/real-stations";
 import { invalidateStation } from "../../services/station-cache";
 import { isDuplicateKeyError } from "../../utils/duplicate-key";
@@ -272,10 +273,11 @@ const deleteStation = async (
 
   const featuredImagePath = station.featuredImage;
 
+  let due;
   try {
     // In one step with the check. Starting to charge writes to the station as well, so
     // when both happen at once, one of them starts over and sees what the other did.
-    await mongoose.connection.transaction(async (session) => {
+    due = await mongoose.connection.transaction(async (session) => {
       const inUse = await ChargingTicket.exists({
         station: stationId,
         chargingStatus: "IN_PROGRESS",
@@ -297,6 +299,12 @@ const deleteStation = async (
         { status: "CANCELLED" },
         { session }
       );
+      const tickets = await dropTickets(
+        { station: stationId },
+        "The station is gone.",
+        session
+      );
+      return tickets.due;
     });
   } catch (err) {
     return next(toHttpError(err, "Deleting station failed, please try again."));
@@ -307,6 +315,7 @@ const deleteStation = async (
   }
 
   await invalidateStation(stationId);
+  for (const payment of due) await payBack(payment);
 
   res.status(200).json({ message: "Station deleted successfully!" });
 };

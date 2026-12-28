@@ -19,6 +19,7 @@ import {
   setVehicleChargingStatus,
   updateVehicleBatteryPercentage,
 } from "../../../services/charging-ticket-service";
+import { checkOpenPayments } from "../../../services/payment/payments";
 import { isDuplicateKeyError } from "../../../utils/duplicate-key";
 import {
   carHasConnector,
@@ -83,6 +84,9 @@ const beginSession = async (request: StartRequest, session: ClientSession) => {
     .session(session);
   if (!ticket) {
     throw new HttpError("Active ticket not found.", 404);
+  }
+  if (ticket.payment && ticket.status !== "PAID") {
+    throw new HttpError("This ticket has not been paid for yet.", 402);
   }
 
   const connectorType = resolveConnectorType(
@@ -256,6 +260,8 @@ const startCharging = async (
 
   let ticket: Awaited<ReturnType<typeof beginSession>>;
   try {
+    // They can be back from paying before anybody told us.
+    await checkOpenPayments(sessionUserId, stationId);
     // Starts over when it meets another write, such as the same request from a
     // second tab. That one then finds the session of the first.
     ticket = await mongoose.connection.transaction((session) =>

@@ -1,3 +1,4 @@
+import { describePayment } from "../payment/payments";
 import { appendChargingEstimate } from "./calculations";
 import { appendChargingBatteryPercentage } from "./battery";
 import { resolveChargingDurationMsFromSnapshot } from "./duration";
@@ -54,8 +55,13 @@ const buildChargingTicketPayload = async (
     vehicleInfo
   );
 
+  const { payment, ...rest } = ticketSnapshot as { payment?: unknown };
   return {
-    ...ticketSnapshot,
+    ...rest,
+    // How it was paid is part of the ticket once it is used.
+    ...(payment && ticket.chargingStatus === "NOT_STARTED"
+      ? { payment: await describePayment(payment) }
+      : {}),
     stationInfo,
     vehicleInfo,
   };

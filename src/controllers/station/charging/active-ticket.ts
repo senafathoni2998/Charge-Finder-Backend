@@ -17,6 +17,7 @@ import {
   finalizeChargingTicket,
   resolveChargingDurationMsForTicket,
 } from "../../../services/charging-ticket-service";
+import { checkOpenPayments } from "../../../services/payment/payments";
 
 /**
  * Retrieves the active charging ticket for a specific station
@@ -45,6 +46,13 @@ const getActiveTicketForStation = async (
 
   if (!sessionUserId) {
     return next(new HttpError("Authentication required.", 401));
+  }
+
+  try {
+    await checkOpenPayments(sessionUserId, stationId);
+  } catch (err) {
+    // Then this answers with what was known.
+    logger.warn({ err }, "Checking the payment of a ticket failed");
   }
 
   let activeTicket;

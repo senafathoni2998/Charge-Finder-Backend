@@ -75,12 +75,23 @@ const envSchema = z.object({
   EMAIL_FROM: z.string().optional(),
   EMAIL_API_URL: z.string().optional(),
 
+  // Payments, only in the test mode of Midtrans
+  MIDTRANS_SERVER_KEY: z.string().optional(),
+  // For trying it out without them, with something that pretends on this computer.
+  MIDTRANS_URL: optionalUrl.refine(
+    (url) => !url || ["localhost", "127.0.0.1"].includes(new URL(url).hostname),
+    "can only be on this computer",
+  ),
+
   // Feature flags / misc
   DISABLE_SIGNUP: z.string().optional(),
   ENABLE_DEMO_DATA: z.string().optional(),
   RUN_MIGRATIONS: z.string().optional(),
   METRICS_TOKEN: z.string().optional(),
   BATTERY_CAPACITY_DEFAULT: z.string().optional(),
+}).refine((env) => !env.MIDTRANS_SERVER_KEY || env.APP_URL, {
+  path: ["APP_URL"],
+  message: "is required with MIDTRANS_SERVER_KEY, to come back to after paying",
 });
 
 const parsed = envSchema.safeParse(envSource);
@@ -143,6 +154,13 @@ export const config = {
     url: env.EMAIL_API_URL || "https://api.resend.com/emails",
     key: env.EMAIL_API_KEY,
     from: env.EMAIL_FROM,
+  },
+
+  // There is no setting for the real thing. A real key is refused at these addresses.
+  midtrans: {
+    serverKey: env.MIDTRANS_SERVER_KEY || undefined,
+    snapUrl: env.MIDTRANS_URL ?? "https://app.sandbox.midtrans.com",
+    apiUrl: env.MIDTRANS_URL ?? "https://api.sandbox.midtrans.com",
   },
 
   disableSignup: asBool(env.DISABLE_SIGNUP),

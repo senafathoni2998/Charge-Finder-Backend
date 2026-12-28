@@ -191,6 +191,16 @@ node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 
 > All searches together go out at one a second, and an answer is kept for a day. This is counted per process.
 
+**Payments (optional, only in the test mode of Midtrans)**
+
+| Name | Required? | Description | Default |
+|---|---|---|---|
+| `MIDTRANS_SERVER_KEY` | No | The server key of a [Midtrans](https://dashboard.sandbox.midtrans.com) sandbox account, under Settings, Access Keys. Without it paying for a ticket is a simulation | (empty) |
+
+> With a key, somebody who buys a ticket is sent to a page of Midtrans, and the ticket works once it is paid. No real money moves: the app only talks to the sandbox, and there is no setting for the real thing. It needs `APP_URL` as well. In the Midtrans dashboard, set the *Payment Notification URL* to `https://<this server>/api/payments/midtrans`. Without that it still works, but slower: the server also asks by itself, when somebody comes back from paying and every five minutes.
+>
+> The money goes back when a paid ticket is cancelled before use, or its station is deleted. A charge that is stopped halfway still costs the ticket.
+
 **Distances by road (optional)**
 
 | Name | Required? | Description | Default |
@@ -286,10 +296,11 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 | PATCH | `/api/stations/update-station` | admin | Update a station. Real ones are refused (409), the same as in `delete-station`: they are corrected at Open Charge Map |
 | PATCH | `/api/stations/:stationId/closed` | admin | Close a real station, or open it again, with `closed`. An import leaves it closed |
 | DELETE | `/api/stations/delete-station` | admin | Delete a station and cancel the reservations there that are not over yet. Refused (409) while somebody is charging at it |
-| POST | `/api/stations/request-ticket` | auth | Create a `REQUESTED` charging ticket with a fixed price. `ticketKwh` is required, and sold by the tenth. `expectedAmountIdr` is the price the caller was shown. Replaces the caller's unused ticket for this station. 409 when that is not the price any more, when the station is offline or has no usable price, while the caller is charging there, or when they hold a paid ticket for it. Always 409 at a real station, and so are a quote and a reservation |
-| POST | `/api/stations/start-charging` | auth | Start charging on a ticket; ticket, port and car change in one transaction; broadcasts `started`. One running session per account (409). The connector must be on the car (422). Optional `batteryPercent` (0-100) is the starting level and is saved to the car. A session takes at least 30 seconds |
+| POST | `/api/stations/request-ticket` | auth | Create a `REQUESTED` charging ticket with a fixed price. `ticketKwh` is required, and sold by the tenth. `expectedAmountIdr` is the price the caller was shown. Replaces the caller's unused ticket for this station. 409 when that is not the price any more, when the station is offline or has no usable price, while the caller is charging there, or when they hold a paid ticket for it. Always 409 at a real station, and so are a quote and a reservation. With `MIDTRANS_SERVER_KEY` the ticket has a `payment` with a `url` to pay it at, within 30 minutes. `GET /api/stations/:stationId/quote` says beforehand whether that is so (`payment`) |
+| POST | `/api/stations/start-charging` | auth | Start charging on a ticket; ticket, port and car change in one transaction; broadcasts `started`. One running session per account (409). The connector must be on the car (422). Optional `batteryPercent` (0-100) is the starting level and is saved to the car. A session takes at least 30 seconds. 402 while the ticket is not paid |
 | PATCH | `/api/stations/charging-progress` | auth | Recompute progress; auto-finalizes at 100%; broadcasts `progress`/`completed` |
 | POST | `/api/stations/complete-charging` | auth | Finalize as `COMPLETED` once its time is up, 409 before that (or cancel at any time with `cancel:true`); broadcasts `completed` |
+| POST | `/api/stations/cancel-ticket` | auth | Give up a ticket that was not used. What was paid for it goes back: `refund` is `DONE`, `PENDING` (it is tried again every few minutes) or `null` |
 | POST | `/api/stations/cancel-charging` | auth | Cancel the active session; releases port; broadcasts `cancelled` |
 | GET | `/api/stations/:stationId/active-ticket` | auth | Caller's current ticket for the station (or null) |
 | POST | `/api/stations/:stationId/reviews` | auth + eligible | Create/update caller's review (must have a completed session here); 201 create / 200 update |
@@ -324,6 +335,12 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 |---|---|---|---|
 | POST | `/api/places/search` | auth | Places in Indonesia by name (`text`, `language`), at most five |
 | POST | `/api/places/at` | auth | The address of a place (`lat`, `lng`, `language`), or `null` |
+
+### Payments — `/api/payments`
+
+| Method | Path | Access | Description |
+|---|---|---|---|
+| POST | `/api/payments/midtrans` | public | For Midtrans, to say that something happened to an order (`order_id`). It is only a reason to ask Midtrans, whose own answer counts |
 
 ### Vehicles — `/api/vehicles`
 

@@ -26,13 +26,15 @@ jest.mock("mongoose", () => ({
 }));
 
 // What deleting and suspending change is tested against a real database, in
-// src/__dbtests__/delete-user.test.ts and reserve.test.ts.
+// src/__dbtests__/delete-user.test.ts, payments.test.ts and reserve.test.ts.
 jest.mock("../../models/charging-history", () => ({}));
+jest.mock("../../models/payment", () => ({}));
 jest.mock("../../models/reservation", () => ({}));
 jest.mock("../../models/station-check-in", () => ({}));
 jest.mock("../../models/station-review", () => ({}));
 jest.mock("../../models/trip", () => ({}));
 jest.mock("../../services/charging-ticket-service", () => ({}));
+jest.mock("../../services/payment/payments", () => ({}));
 jest.mock("../../realtime/charging-progress", () => ({}));
 
 // Tested against a real database, in src/__dbtests__/station-issues.test.ts.
