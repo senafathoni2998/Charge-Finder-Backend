@@ -46,6 +46,11 @@ const envSchema = z.object({
   CORS_ORIGINS: z.string().optional(),
   CORS_ORIGIN: z.string().optional(),
 
+  // How many proxies a request passes before it gets here. Left empty is not 0.
+  TRUST_PROXY_HOPS: z
+    .preprocess((value) => value || undefined, z.coerce.number().int().min(0))
+    .catch(1),
+
   // Rate limiting
   RATE_LIMIT_WINDOW_MS: positiveInt(60_000),
   RATE_LIMIT_MAX: positiveInt(60),
@@ -92,6 +97,8 @@ export const config = {
     url: env.REDIS_URL || "redis://localhost:6379",
     password: env.REDIS_PASSWORD,
   },
+
+  trustProxyHops: env.TRUST_PROXY_HOPS,
 
   // Origins from env (the app also allows localhost dev origins, added in app.ts).
   corsOrigins: [...(env.CORS_ORIGINS?.split(",") ?? []), env.CORS_ORIGIN ?? ""]

@@ -12,7 +12,7 @@ jest.mock("../session/redis", () => ({
   connectRedis: async () => {},
   disconnectRedis: jest.fn(),
   redisReady: () => true,
-  limiterClient: { isOpen: false },
+  limiterClient: { isReady: false },
 }));
 jest.mock("../session/session", () => ({
   __esModule: true,
@@ -48,7 +48,7 @@ jest.mock("../services/vehicle-battery-service", () => ({
 
 // The handlers only say that they were reached, and by whom.
 const mockReached = (req: Request, res: Response) =>
-  res.json({ reached: true, user: req.user?.id ?? null });
+  res.json({ reached: true, user: req.user?.id ?? null, from: req.ip });
 const mockHandlers = () =>
   new Proxy({}, { get: () => (req: Request, res: Response) => mockReached(req, res) });
 jest.mock("../controllers/admin-controllers", () => mockHandlers());
@@ -91,6 +91,7 @@ beforeAll(async () => {
     return { unref: jest.fn() };
   }) as never);
 
+  process.env.TRUST_PROXY_HOPS = "2";
   require("../app");
   await started;
   timer.mockRestore();
@@ -152,6 +153,19 @@ describe("the public station pages", () => {
       });
     },
   );
+});
+
+// Every proxy adds the address it was called from. Believing one too few makes all
+// visitors look like the last proxy, so that they share one allowance. Believing one too
+// many believes whatever the visitor wrote.
+describe("behind as many proxies as it was told about", () => {
+  it("knows where a visitor comes from", async () => {
+    const forwarded = "203.0.113.99, 198.51.100.7, 10.0.0.2";
+
+    expect(await ask("GET", "/api/stations", { "x-forwarded-for": forwarded })).toMatchObject({
+      body: { from: "198.51.100.7" },
+    });
+  });
 });
 
 describe("every five minutes", () => {

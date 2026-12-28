@@ -172,14 +172,15 @@ node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 | `RATE_LIMIT_WINDOW_MS` | No | General rate-limit window (ms) | `60000` |
 | `RATE_LIMIT_MAX` | No | General max requests per window per route | `60` |
 | `SIGNUP_RATE_LIMIT_WINDOW_MS` | No | Window (ms) for signups, login attempts and password changes | `3600000` |
-| `SIGNUP_RATE_LIMIT_MAX` | No | Max signups per IP address, and max login attempts and password changes per account, per window | `5` |
+| `SIGNUP_RATE_LIMIT_MAX` | No | Max signups per IP address, wrong passwords per account from one address, and password changes per account, per window. From all addresses together an account gets 20 times as many wrong passwords | `5` |
+| `TRUST_PROXY_HOPS` | No | How many proxies stand between the visitors and this server. The limits count by the address that follows from it | `1` |
 
 **Feature flags & defaults**
 
 | Name | Required? | Description | Default |
 |---|---|---|---|
 | `DISABLE_SIGNUP` | No | `true` disables public signup (returns 503 before persisting) | `false` |
-| `ENABLE_DEMO_DATA` | No | `true` seeds a demo user, vehicles, and history | `false` |
+| `ENABLE_DEMO_DATA` | No | `true` seeds a demo user, vehicles, and history, and puts three demo stations near every visitor who would see an empty map, 300 at most. Not for production: they stay in the database | `false` |
 | `BATTERY_CAPACITY_DEFAULT` | No | Default vehicle battery capacity (kWh) for backfills/defaults | — |
 
 **Admin bootstrap** (read directly from the environment at startup)
@@ -234,7 +235,7 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 | POST | `/api/auth/signup` | public | Register a `user` (multipart, optional `image`); extra signup rate limit; 503 if signup disabled |
 | POST | `/api/auth/admin/signup` | admin | Create a new **admin** account (no session/token issued) |
 | POST | `/api/auth/logout` | public | Destroy session and clear the `sid` cookie |
-| GET | `/api/auth/session` | public | Return `{ sessionId, user, isLoggedIn }` to restore auth state; a changed password ends every other session of the account; 503 if the account cannot be checked |
+| GET | `/api/auth/session` | public | Return `{ user, isLoggedIn }`, and a `message` when the account is suspended; a changed password ends every other session of the account; 503 if the account cannot be checked |
 
 ### Stations — `/api/stations`
 
@@ -366,13 +367,13 @@ Every test file makes a database of its own with a random name (`cf_test_...`) a
 
 ## Deployment
 
-The service ships as a multi-stage Docker image (`node:24-alpine`). The runtime stage sets `NODE_ENV=production` (secure cookies, HSTS, strict CORS), installs production dependencies only, runs the compiled output, exposes port `5000`, and defines a `/health` HEALTHCHECK.
+The service ships as a multi-stage Docker image (`node:24-alpine`). The runtime stage sets `NODE_ENV=production` (secure cookies, HSTS, strict CORS), installs production dependencies only, runs the compiled output as the user `node`, exposes port `5000`, and defines a `/health` HEALTHCHECK.
 
 **Build & run the image directly:**
 
 ```bash
 docker build -t charge-finder-backend .
-docker run --env-file .env -p 5000:5000 charge-finder-backend
+docker run --init --env-file .env -p 127.0.0.1:5000:5000 -v charge-finder-uploads:/app/uploads/images charge-finder-backend
 ```
 
 **Local stack with Redis (dev):** `docker-compose.yml` builds the backend from source, loads `.env`, points `REDIS_URL` at the bundled `redis:7-alpine`, and maps `5000:5000`.
@@ -387,12 +388,34 @@ docker compose up --build
 DOCKER_IMAGE=<your-image>:<tag> docker compose -f docker-compose.prod.yml up -d
 ```
 
+Uploaded photos live in the volume `uploads` and sessions in `redis-data`, so both survive a new version. `docker compose down -v` deletes them.
+
+The port only listens on `127.0.0.1`. Something on the same machine has to add HTTPS, because the session cookie is `Secure`, and pass on `X-Forwarded-For` and `X-Forwarded-Proto`. With Caddy this is enough, WebSockets included:
+
+```
+api.example.com {
+  reverse_proxy 127.0.0.1:5000
+}
+```
+
+Set `TRUST_PROXY_HOPS` to the number of proxies in front of the server: `1` here, `2` when a CDN stands in front of Caddy as well. With too few, all visitors share one rate limit; with too many, anybody can pretend to come from another address.
+
+Behind a CDN, Caddy also has to know the CDN's address ranges. Without them it passes on where the CDN called from, not the visitor, and all visitors share one rate limit whatever `TRUST_PROXY_HOPS` says:
+
+```
+{
+  servers {
+    trusted_proxies static <the CDN's address ranges>
+  }
+}
+```
+
 ### CI/CD
 
 GitHub Actions provides two workflows:
 
 - **Unit tests** — on pull requests and pushes to `main`: `npm ci` → `typecheck` → `build` → `test:ci` → `test:db` against a MongoDB container (Node 24).
-- **Build & Push Docker Image** — on tags matching `v*`: builds and pushes `${DOCKERHUB_USERNAME}/charge-finder-backend` to Docker Hub (tagged with the release tag and `latest`) using Buildx with GitHub Actions layer caching.
+- **Build & Push Docker Image** — on tags matching `v*`: builds and pushes `${DOCKERHUB_USERNAME}/charge-finder-backend` to Docker Hub (tagged with the release tag and `latest`), once the unit tests above have passed, using Buildx with GitHub Actions layer caching.
 
 ## License
 

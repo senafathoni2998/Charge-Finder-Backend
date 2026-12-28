@@ -61,6 +61,25 @@ export const midpoint = (a: LatLng, b: LatLng): LatLng => {
   };
 };
 
+// The point this many km away from another, in a direction in degrees (0 is north).
+export const pointAt = (from: LatLng, km: number, bearing: number): LatLng => {
+  const angle = km / EARTH_RADIUS_KM;
+  const direction = toRad(bearing);
+  const lat1 = toRad(from.lat);
+  const lat2 = Math.asin(
+    Math.sin(lat1) * Math.cos(angle) +
+      Math.cos(lat1) * Math.sin(angle) * Math.cos(direction)
+  );
+  const lng2 =
+    toRad(from.lng) +
+    Math.atan2(
+      Math.sin(direction) * Math.sin(angle) * Math.cos(lat1),
+      Math.cos(angle) - Math.sin(lat1) * Math.sin(lat2)
+    );
+
+  return { lat: toDeg(lat2), lng: ((toDeg(lng2) + 540) % 360) - 180 };
+};
+
 // Local equirectangular projection of `p` onto a plane centred at `origin`, in km.
 // Good for the short offsets involved in corridor math (tens of km).
 const projectKm = (origin: LatLng, p: LatLng) => ({

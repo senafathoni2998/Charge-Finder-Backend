@@ -204,85 +204,57 @@ describe("station-read controllers", () => {
     expect(res.vary).toHaveBeenCalledWith("Cookie");
   });
 
-  it("uses a $geoNear aggregation (not a full scan) when location is provided", async () => {
-    StationMock.aggregate.mockResolvedValue([
-      {
-        _id: "station-1",
-        name: "Nearby",
-        lat: 1.01,
-        lng: 2.01,
-        distanceMeters: 1500,
-      },
-    ]);
-
-    const req = { query: { lat: "1", lng: "2", radiusKm: "5" } };
-    const res = buildRes();
-    const next = jest.fn();
-
-    await getStations(req as any, res as any, next);
-
-    // Proximity path must hit the geo index via aggregate, never Station.find().
-    expect(StationMock.aggregate).toHaveBeenCalledTimes(1);
-    expect(StationMock.find).not.toHaveBeenCalled();
-
-    const pipeline = StationMock.aggregate.mock.calls[0][0];
-    expect(pipeline[0]).toHaveProperty("$geoNear");
-    expect(pipeline[0].$geoNear.near).toEqual({
-      type: "Point",
-      coordinates: [2, 1],
-    });
-    expect(pipeline[0].$geoNear.maxDistance).toBe(5000);
-
-    const payload = res.json.mock.calls[0][0] as {
-      stations: Array<{ id: string; distanceKm: number; isChargingHere: boolean }>;
+  // What ends up in the list is tested against a real database, in nearby-stations.test.ts.
+  describe("stations nearby", () => {
+    const pipelineFor = async (query: Record<string, string>) => {
+      StationMock.aggregate.mockResolvedValue([]);
+      await getStations({ query } as any, buildRes() as any, jest.fn());
+      const [near, limit] = StationMock.aggregate.mock.calls[0][0];
+      return { near: near.$geoNear, limit: limit.$limit };
     };
-    expect(payload.stations).toHaveLength(1);
-    expect(payload.stations[0].id).toBe("station-1");
-    expect(payload.stations[0].distanceKm).toBe(1.5);
-    expect(payload.stations[0].isChargingHere).toBe(false);
-    expect(next).not.toHaveBeenCalled();
-  });
 
-  // GET /api/stations is public and unauthenticated. `limit` reached both the
-  // $geoNear $limit and the Redis cache key, and Redis has no maxmemory and no
-  // eviction policy — so a few hundred requests varying `limit` could fill it,
-  // at which point session writes fail and every user is logged out. The rate
-  // limiter fails open when Redis is unreachable, so it does not stop this.
-  it("clamps an oversized limit before the geo query and the cache key", async () => {
-    StationMock.aggregate.mockResolvedValue([]);
+    it("come from the index, never from a scan of all stations", async () => {
+      const { near } = await pipelineFor({ lat: "1", lng: "2", radiusKm: "5" });
 
-    const req = { query: { lat: "1", lng: "2", limit: "5000000" } };
-    await getStations(req as any, buildRes() as any, jest.fn());
+      expect(near.near).toEqual({ type: "Point", coordinates: [2, 1] });
+      expect(StationMock.find).not.toHaveBeenCalled();
+    });
 
-    const pipeline = StationMock.aggregate.mock.calls[0][0];
-    const limitStage = pipeline.find(
-      (stage: Record<string, unknown>) => "$limit" in stage
-    );
-    expect(limitStage.$limit).toBe(300);
-  });
+    it("say how far each of them is, and whether this driver charges there", async () => {
+      StationMock.aggregate.mockResolvedValue([
+        { _id: "station-1", name: "Nearby", lat: 1.01, lng: 2.01 },
+        { _id: "station-2", name: "Here", lat: 1, lng: 2 },
+      ]);
+      ChargingTicketMock.find.mockReturnValue({
+        lean: jest.fn().mockResolvedValue([{ station: "station-1" }]),
+      });
+      const res = buildRes();
 
-  it("clamps an oversized radius so the cache key space stays bounded", async () => {
-    StationMock.aggregate.mockResolvedValue([]);
+      await getStations(
+        { query: { lat: "1", lng: "2", radiusKm: "5" }, user: { id: "u" } } as any,
+        res as any,
+        jest.fn()
+      );
 
-    const req = { query: { lat: "1", lng: "2", radiusKm: "99999999" } };
-    await getStations(req as any, buildRes() as any, jest.fn());
+      expect(res.json.mock.calls[0][0].stations).toEqual([
+        { id: "station-2", name: "Here", lat: 1, lng: 2, distanceKm: 0, isChargingHere: false },
+        { id: "station-1", name: "Nearby", lat: 1.01, lng: 2.01, distanceKm: 1.57, isChargingHere: true },
+      ]);
+    });
 
-    const pipeline = StationMock.aggregate.mock.calls[0][0];
-    // 500 km is already far past any usable EV search radius.
-    expect(pipeline[0].$geoNear.maxDistance).toBe(500_000);
-  });
+    // GET /api/stations is public. Whatever is asked for, the database reads at most 300
+    // stations and no further than 500 km, and Redis keeps no entry of its own for it.
+    it("are bounded, whatever is asked for", async () => {
+      const { near, limit } = await pipelineFor({
+        lat: "1",
+        lng: "2",
+        limit: "5000000",
+        radiusKm: "99999999",
+      });
 
-  it("still honours a sane explicit limit", async () => {
-    StationMock.aggregate.mockResolvedValue([]);
-
-    const req = { query: { lat: "1", lng: "2", limit: "25" } };
-    await getStations(req as any, buildRes() as any, jest.fn());
-
-    const pipeline = StationMock.aggregate.mock.calls[0][0];
-    const limitStage = pipeline.find(
-      (stage: Record<string, unknown>) => "$limit" in stage
-    );
-    expect(limitStage.$limit).toBe(25);
+      expect(limit).toBe(300);
+      expect(near.maxDistance).toBeLessThan(502_000);
+    });
   });
 
   it("rejects invalid station ids", async () => {

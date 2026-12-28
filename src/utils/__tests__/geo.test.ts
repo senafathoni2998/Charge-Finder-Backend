@@ -1,6 +1,7 @@
 import {
   haversineKm,
   midpoint,
+  pointAt,
   pointToSegmentKm,
   isValidLatLng,
 } from "../geo";
@@ -39,6 +40,26 @@ describe("midpoint", () => {
     const m = midpoint({ lat: 0, lng: 0 }, { lat: 0, lng: 10 });
     expect(m.lat).toBeCloseTo(0, 4);
     expect(m.lng).toBeCloseTo(5, 4);
+  });
+});
+
+describe("pointAt", () => {
+  it.each([
+    [{ lat: -6.2, lng: 106.82 }, 0],
+    [{ lat: -6.2, lng: 106.82 }, 120],
+    // Next to the date line, and at the pole, where adding degrees leaves the map.
+    [{ lat: -17, lng: 179.999 }, 90],
+    [{ lat: 90, lng: 0 }, 240],
+  ])("is as far from %j as was asked, towards %i degrees", (from, bearing) => {
+    const point = pointAt(from, 1.2, bearing);
+
+    expect(isValidLatLng(point)).toBe(true);
+    expect(haversineKm(from, point)).toBeCloseTo(1.2, 5);
+  });
+
+  it("goes north at 0 and east at 90 degrees", () => {
+    expect(pointAt({ lat: 0, lng: 0 }, 111.195, 0).lat).toBeCloseTo(1, 3);
+    expect(pointAt({ lat: 0, lng: 0 }, 111.195, 90).lng).toBeCloseTo(1, 3);
   });
 });
 

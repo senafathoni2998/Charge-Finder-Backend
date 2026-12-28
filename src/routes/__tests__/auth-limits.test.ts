@@ -1,26 +1,23 @@
+import { once } from "events";
 import http from "http";
 import type { AddressInfo } from "net";
 import express, { type Request, type Response } from "express";
 import { validationResult } from "express-validator";
 
+import { createFakeLimiterClient } from "../../middleware/__tests__/fakeLimiterClient";
+
 // The real routes with their real limits. Only Redis, and what comes after the
 // limits, is replaced.
-const mockCounts = new Map<string, number>();
-jest.mock("../../session/redis", () => ({
-  limiterClient: {
-    isOpen: true,
-    incr: async (key: string) => {
-      const count = (mockCounts.get(key) ?? 0) + 1;
-      mockCounts.set(key, count);
-      return count;
-    },
-    pExpire: async () => true,
-    pTTL: async () => 1000,
-  },
-}));
+const mockRedis = createFakeLimiterClient();
+jest.mock("../../session/redis", () => ({ limiterClient: mockRedis }));
 
-const mockAnswer = (req: Request, res: Response) =>
-  res.sendStatus(validationResult(req).isEmpty() ? 200 : 422);
+const PASSWORD = "rahasia";
+const mockAnswer = async (req: Request, res: Response) => {
+  if (req.get("x-hangs-up")) await new Promise((resolve) => res.once("close", resolve));
+  if (!validationResult(req).isEmpty()) return res.sendStatus(422);
+  const { password } = req.body;
+  return res.sendStatus(password && password !== PASSWORD ? 401 : 200);
+};
 jest.mock("../../controllers/auth-controllers", () => ({
   createAdmin: jest.fn(),
   getSession: jest.fn(),
@@ -63,7 +60,10 @@ beforeAll(async () => {
   app.use((req, _res, next) => {
     const id = req.get("x-signed-in-as");
     const passwordStamp = Number(req.get("x-password-stamp") ?? 0);
-    (req as { session?: unknown }).session = id ? { user: { id }, passwordStamp } : {};
+    // Without Redis a request has no session at all.
+    if (!req.get("x-without-session")) {
+      (req as { session?: unknown }).session = id ? { user: { id }, passwordStamp } : {};
+    }
     next();
   });
   app.use(require("../auth-routes"));
@@ -82,7 +82,7 @@ afterAll(async () => {
   await new Promise((resolve) => server.close(resolve));
 });
 
-beforeEach(() => mockCounts.clear());
+beforeEach(() => mockRedis.counts.clear());
 
 type Sender = { from: string; signedInAs?: string; passwordStamp?: number };
 
@@ -112,12 +112,58 @@ const post = (path: string, body: object, sender: Sender) =>
 const signUp = (options: { from: string; signedInAs?: string }) =>
   post(
     "/signup",
-    { name: "Budi", email: "budi@example.com", password: "rahasia" },
+    { name: "Budi", email: "budi@example.com", password: PASSWORD },
     options,
   );
 
 const signIn = (email: unknown, from: string) =>
+  post("/login", { email, password: PASSWORD }, { from });
+
+const guess = (email: unknown, from: string) =>
   post("/login", { email, password: "tebakan" }, { from });
+
+/** Sends a password, and is gone before the answer comes. */
+const signInAndHangUp = async (email: string, password: string, from: string) => {
+  const { port } = server.address() as AddressInfo;
+  const request = http.request({
+    port,
+    host: "127.0.0.1",
+    method: "POST",
+    path: "/login",
+    headers: {
+      "content-type": "application/json",
+      "x-forwarded-for": from,
+      "x-hangs-up": "yes",
+    },
+  });
+  request.on("error", () => {});
+  request.end(JSON.stringify({ email, password }));
+  const [, res] = await once(server, "request");
+  // Long enough to be counted.
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  request.destroy();
+  await once(res, "close");
+  await new Promise((resolve) => setTimeout(resolve, 30));
+};
+
+// Redis can come back between the moment that a request looks for its session and now.
+// Signing up made the account then, and answered that it had failed.
+describe("without a session to sign in with", () => {
+  it.each(["/signup", "/login"])("%s is refused before anything happens", async (path) => {
+    const { port } = server.address() as AddressInfo;
+    const response = await fetch(`http://127.0.0.1:${port}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-without-session": "yes" },
+      body: JSON.stringify({ name: "Budi", email: "budi@example.com", password: PASSWORD }),
+    });
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      message: "Service temporarily unavailable, please try again.",
+    });
+    expect(mockRedis.counts.size).toBe(0);
+  });
+});
 
 describe("signing up", () => {
   // Signing up also signs you in. Counting by session gave every new account a count
@@ -139,7 +185,7 @@ describe("signing in", () => {
 
   // Gmail ignores dots and whatever follows a plus, and the login itself takes them
   // out. Counting what was typed gave every spelling five guesses of its own.
-  it("is counted by account, however its address is written", async () => {
+  it("allows a few wrong passwords, however the address is written", async () => {
     const spellings = [
       `${DRIVER}@gmail.com`,
       `${DRIVER.replace(/\./g, "")}@gmail.com`,
@@ -148,12 +194,66 @@ describe("signing in", () => {
       `${DRIVER.replace("uji", "u.j.i")}+1@googlemail.com`,
     ];
     for (let i = 0; i < LIMIT; i += 1) {
-      const from = `198.51.100.${10 + i}`;
-      expect(await signIn(spellings[i % spellings.length], from)).toBe(200);
+      expect(await guess(spellings[i % spellings.length], CAFE)).toBe(401);
     }
 
-    expect(await signIn(`${DRIVER}+2@gmail.com`, CAFE)).toBe(429);
-    expect(await signIn(`${DRIVER}.lain@gmail.com`, CAFE)).toBe(200);
+    expect(await guess(`${DRIVER}+2@gmail.com`, CAFE)).toBe(429);
+    expect(await guess(`${DRIVER}.lain@gmail.com`, CAFE)).toBe(401);
+  });
+
+  // The sixth time within an hour used to be refused, right password or not.
+  it("does not count the times that somebody gets in", async () => {
+    for (let i = 0; i < 3 * LIMIT; i += 1) {
+      expect(await signIn(`${DRIVER}@gmail.com`, HOME)).toBe(200);
+    }
+  });
+
+  // The count for the whole account ends at 20 times as many.
+  it("does not count them for the whole account either", async () => {
+    for (let i = 0; i <= 20 * LIMIT; i += 1) {
+      const address = `192.0.2.${1 + (i % 200)}`;
+      expect(await signIn(`${DRIVER}@gmail.com`, address)).toBe(200);
+    }
+  });
+
+  // A phone that loses its signal. Nobody was there to receive the answer, so the right
+  // password stayed counted as a wrong one, and five of those locked its owner out.
+  it("does not count them when the connection breaks before the answer", async () => {
+    for (let i = 0; i < LIMIT; i += 1) {
+      await signInAndHangUp(`${DRIVER}@gmail.com`, PASSWORD, HOME);
+    }
+
+    expect(await signIn(`${DRIVER}@gmail.com`, HOME)).toBe(200);
+  });
+
+  it("does count a wrong password when the connection breaks", async () => {
+    for (let i = 0; i < LIMIT; i += 1) {
+      await signInAndHangUp(`${DRIVER}@gmail.com`, "tebakan", HOME);
+    }
+
+    expect(await signIn(`${DRIVER}@gmail.com`, HOME)).toBe(429);
+  });
+
+  // Counting by account alone handed the account to whoever wanted its owner out: five
+  // wrong passwords, from anywhere, and nobody got in for an hour.
+  it("does not keep the owner out because a stranger is guessing", async () => {
+    for (let i = 0; i <= LIMIT; i += 1) await guess(`${DRIVER}@gmail.com`, CAFE);
+
+    expect(await signIn(`${DRIVER}@gmail.com`, CAFE)).toBe(429);
+    expect(await signIn(`${DRIVER}@gmail.com`, HOME)).toBe(200);
+  });
+
+  // Somebody with many addresses gets further, but not endlessly.
+  it("allows 20 times as many wrong passwords from everywhere together", async () => {
+    const answers = [];
+    for (let i = 0; i < 20 * LIMIT; i += 1) {
+      const address = `192.0.2.${1 + Math.floor(i / LIMIT)}`;
+      answers.push(await guess(`${DRIVER}@gmail.com`, address));
+    }
+    expect(new Set(answers)).toEqual(new Set([401]));
+
+    expect(await guess(`${DRIVER}@gmail.com`, "192.0.2.200")).toBe(429);
+    expect(await guess(`${DRIVER}.lain@gmail.com`, "192.0.2.200")).toBe(401);
   });
 
   it("does not take a list of addresses", async () => {
@@ -166,7 +266,7 @@ describe("changing a password", () => {
     send(
       "PATCH",
       "/profile/update-password",
-      { userId: signedInAs, currentPassword: "rahasia", newPassword: "rahasia2" },
+      { userId: signedInAs, currentPassword: PASSWORD, newPassword: "rahasia2" },
       { from: HOME, signedInAs, passwordStamp },
     );
 

@@ -31,14 +31,18 @@ jest.mock("../../services/account-session", () => ({
 
 jest.mock("../../logger", () => ({ logger: { warn: jest.fn() } }));
 
-import { EventEmitter } from "events";
+import { EventEmitter, once } from "events";
+import http from "http";
+import type { AddressInfo } from "net";
 import { WebSocket, WebSocketServer } from "ws";
 
 import {
   broadcastChargingProgress,
   buildChargingProgressKey,
+  closeChargingProgressSockets,
   ensureChargingProgressTimer,
   initChargingProgressWebSocketServer,
+  SOCKET_CHECK_MS,
 } from "../charging-progress";
 import { logger } from "../../logger";
 import ChargingTicket from "../../models/charging-ticket";
@@ -385,5 +389,189 @@ describe("charging progress WebSocket, what a new socket is told first", () => {
       type: "progress",
     });
     expect(sent()).toEqual([{ type: "progress" }]);
+  });
+});
+
+// A phone that loses its signal says nothing, and neither does a password change. Both
+// used to leave the socket open for good.
+describe("charging progress WebSocket, for as long as it is open", () => {
+  const session = { user: { id: "u1", username: "Budi", role: "user" as const } };
+  const cookie = "sid=s%3Aabc.signature";
+  let handleUpgrade: jest.SpyInstance;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.useFakeTimers({ doNotFake: ["setImmediate"] });
+    isAllowedOriginMock.mockReturnValue(true);
+    checkAccountMock.mockResolvedValue({ ok: true, user: session.user });
+    (ChargingTicket.findOne as jest.Mock).mockReturnValue({ sort: async () => null });
+    handleUpgrade = jest.spyOn(WebSocketServer.prototype, "handleUpgrade");
+  });
+
+  afterEach(() => {
+    handleUpgrade.mockRestore();
+    jest.useRealTimers();
+  });
+
+  const connect = async ({ answers = true } = {}) => {
+    const ws = Object.assign(new EventEmitter(), {
+      readyState: WebSocket.OPEN,
+      send: jest.fn(),
+      close: jest.fn(),
+      terminate: jest.fn(),
+      ping: jest.fn(() => {
+        if (answers) ws.emit("pong");
+      }),
+    });
+    handleUpgrade.mockImplementation((_req, _socket, _head, done) => done(ws));
+    const { upgrade, sessionMiddleware } = buildHarness();
+    const request = buildRequest("https://app.test");
+    const headers = { ...request.headers, cookie };
+    upgrade({ ...request, headers, session }, buildSocket(), Buffer.alloc(0));
+    await settle();
+    sessionMiddleware.mockClear();
+    checkAccountMock.mockClear();
+    return { ws, sessionMiddleware };
+  };
+
+  const rounds = (count: number) =>
+    jest.advanceTimersByTimeAsync(count * SOCKET_CHECK_MS);
+
+  it("keeps a phone that answers", async () => {
+    const { ws } = await connect();
+
+    await rounds(10);
+
+    expect(ws.ping).toHaveBeenCalledTimes(10);
+    expect(ws.terminate).not.toHaveBeenCalled();
+    expect(ws.close).not.toHaveBeenCalled();
+  });
+
+  it("hangs up on a phone that has not answered by the next round", async () => {
+    const { ws } = await connect({ answers: false });
+
+    await rounds(1);
+    expect(ws.terminate).not.toHaveBeenCalled();
+    await rounds(1);
+    expect(ws.terminate).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [401, "Unauthorized"],
+    [403, "This account is suspended."],
+  ] as const)("closes once the account is refused (%s)", async (status, message) => {
+    const { ws } = await connect();
+    checkAccountMock.mockResolvedValue({ ok: false, status, message });
+
+    await rounds(1);
+
+    expect(ws.close).toHaveBeenCalledWith(1008, message);
+  });
+
+  // The session of the handshake is a copy. Signing out ends the one in Redis.
+  it("looks the session up again, with the cookie it came with", async () => {
+    const { sessionMiddleware } = await connect();
+    const today = { user: session.user, passwordStamp: 5 };
+    sessionMiddleware.mockImplementationOnce((request, _res, next) => {
+      expect(request).toEqual(
+        expect.objectContaining({ headers: expect.objectContaining({ cookie }) }),
+      );
+      expect(request).not.toHaveProperty("session");
+      request.session = today;
+      next();
+    });
+
+    await rounds(1);
+
+    expect(sessionMiddleware).toHaveBeenCalledTimes(1);
+    expect(checkAccountMock).toHaveBeenCalledWith(today);
+  });
+
+  it.each([
+    [
+      "the database cannot say",
+      () => checkAccountMock.mockResolvedValue({ ok: false, status: 503, message: "" }),
+    ],
+    [
+      "the session cannot be read",
+      (sessionMiddleware: jest.Mock) =>
+        sessionMiddleware.mockImplementation((_req, _res, next) => next(new Error("redis"))),
+    ],
+  ])("stays open when %s", async (_what, arrange) => {
+    const { ws, sessionMiddleware } = await connect();
+    arrange(sessionMiddleware);
+
+    await rounds(3);
+
+    expect(ws.close).not.toHaveBeenCalled();
+    expect(ws.terminate).not.toHaveBeenCalled();
+  });
+
+  it("asks nothing more once it is closed", async () => {
+    const { ws } = await connect();
+
+    ws.emit("close");
+    await rounds(3);
+
+    expect(ws.ping).not.toHaveBeenCalled();
+    expect(checkAccountMock).not.toHaveBeenCalled();
+  });
+});
+
+// The same, with nothing in between: a real server and a real client.
+describe("charging progress WebSocket, over a real connection", () => {
+  let server: http.Server;
+  let client: WebSocket;
+
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    isAllowedOriginMock.mockReturnValue(true);
+    checkAccountMock.mockResolvedValue({
+      ok: true,
+      user: { id: "u1", username: "Budi", role: "user" },
+    });
+    (ChargingTicket.findOne as jest.Mock).mockReturnValue({ sort: async () => null });
+
+    server = http.createServer();
+    initChargingProgressWebSocketServer(server, ((
+      request: { session?: unknown },
+      _res: unknown,
+      next: () => void,
+    ) => {
+      request.session = { user: { id: "u1" } };
+      next();
+    }) as never);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+
+    const { port } = server.address() as AddressInfo;
+    client = new WebSocket(`ws://127.0.0.1:${port}/ws/charging-progress?stationId=s1`);
+    await once(client, "message");
+  });
+
+  afterEach(async () => {
+    client.terminate();
+    closeChargingProgressSockets(1001);
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  it("does not take a message that no page would send", async () => {
+    client.send("x".repeat(5 * 1024));
+
+    const [code] = await once(client, "close");
+
+    // 1009: message too big.
+    expect(code).toBe(1009);
+  });
+
+  // The phone is still connected as far as anybody knows, but it reads nothing any more.
+  it("does not wait for a silent phone when the server stops", async () => {
+    client.pause();
+    const since = Date.now();
+    const closed = new Promise((resolve) => server.close(resolve));
+
+    closeChargingProgressSockets(1012);
+    await closed;
+
+    expect(Date.now() - since).toBeLessThan(3000);
   });
 });

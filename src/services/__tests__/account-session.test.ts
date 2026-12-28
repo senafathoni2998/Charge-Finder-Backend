@@ -24,14 +24,23 @@ const user = { id: "u1", username: "Budi", role: "user" as const };
 beforeEach(() => findById.mockReset());
 
 describe("checkAccount", () => {
-  it("turns away a visitor without a session, without asking the database", async () => {
-    expect(await checkAccount(undefined)).toEqual({
+  it("turns away a visitor who is not signed in, without asking the database", async () => {
+    expect(await checkAccount({})).toEqual({
       ok: false,
       status: 401,
       message: "Unauthorized",
     });
-    expect(await checkAccount({})).toMatchObject({ ok: false, status: 401 });
     expect(findById).not.toHaveBeenCalled();
+  });
+
+  // Every request gets a session, a guest's too. None at all means that Redis could not
+  // be asked, and "you are signed out" would be a guess.
+  it("does not call it signed out when the session could not be looked up", async () => {
+    expect(await checkAccount(undefined)).toEqual({
+      ok: false,
+      status: 503,
+      message: "Authentication check failed.",
+    });
   });
 
   it("turns away a session whose account is gone", async () => {

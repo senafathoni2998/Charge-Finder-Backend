@@ -341,6 +341,17 @@ describe("auth-controllers", () => {
           expect(res.clearCookie).toHaveBeenCalledWith("sid");
           expect(res.status).toHaveBeenCalledWith(200);
       });
+
+      // Without Redis there is no session to end, and it would still work afterwards.
+      it("does not say it is done when the session could not be reached", async () => {
+          const res = buildRes();
+
+          await logout({} as any, res as any, jest.fn());
+
+          expect(res.status).toHaveBeenCalledWith(503);
+          expect(res.json).toHaveBeenCalledWith({ message: "Logout failed" });
+          expect(res.clearCookie).not.toHaveBeenCalled();
+      });
   });
 
   describe("getSession", () => {
@@ -363,8 +374,8 @@ describe("auth-controllers", () => {
           const res = await ask({ role: "user" });
 
           expect(res.status).toHaveBeenCalledWith(200);
+          // Without the session's id: scripts on the page are not supposed to see it.
           expect(res.json).toHaveBeenCalledWith({
-              sessionId: "sid123",
               user: { id: "u1", username: "Budi", role: "user" },
               isLoggedIn: true
           });
@@ -372,15 +383,24 @@ describe("auth-controllers", () => {
 
       it.each([
           ["the password was changed since", { passwordChangedAt: new Date() }],
-          ["the account is suspended", { status: "suspended" }],
           ["the account is gone", null]
       ])("says nobody is signed in when %s", async (_why, account) => {
           const res = await ask(account);
 
           expect(res.status).toHaveBeenCalledWith(200);
-          expect(res.json).toHaveBeenCalledWith(
-              expect.objectContaining({ user: null, isLoggedIn: false })
-          );
+          expect(res.json).toHaveBeenCalledWith({ user: null, isLoggedIn: false });
+      });
+
+      // Otherwise the app can only say "sign in again", which will not work either.
+      it("says so when the account is suspended", async () => {
+          const res = await ask({ status: "suspended" });
+
+          expect(res.status).toHaveBeenCalledWith(200);
+          expect(res.json).toHaveBeenCalledWith({
+              user: null,
+              isLoggedIn: false,
+              message: "This account is suspended."
+          });
       });
 
       // "Nobody" would sign the person out over a hiccup of the database.

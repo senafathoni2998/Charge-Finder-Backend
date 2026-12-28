@@ -1,4 +1,5 @@
 import { cacheClient } from "../session/redis";
+import type { LatLng } from "../utils/geo";
 
 /**
  * Lightweight Redis cache for station reads. All operations no-op gracefully when
@@ -12,7 +13,7 @@ const STATION_BY_ID_PREFIX = "station:byid:";
 const STATION_GEO_PREFIX = "station:geo:";
 const DEFAULT_TTL_SECONDS = 30;
 
-const isReady = () => cacheClient.isOpen;
+const isReady = () => cacheClient.isReady;
 
 export const getCachedJson = async <T>(key: string): Promise<T | null> => {
   if (!isReady()) return null;
@@ -50,26 +51,39 @@ export const stationByIdKey = (id: string): string =>
 // also left the key space unbounded on a public endpoint.
 //
 // 2 decimals is ~1.1km, roughly the scale at which "stations near me" stops being
-// the same answer. Radius and limit collapse onto short ladders, so the whole key
+// the same answer. The radius collapses onto a short ladder, so the whole key
 // space is a few thousand entries rather than unbounded.
 const RADIUS_BUCKETS_KM = [2, 5, 10, 25, 50, 100, 500];
-const LIMIT_BUCKETS = [50, 300];
 
-const bucket = (value: number, ladder: number[]) =>
-  ladder.find((step) => value <= step) ?? ladder[ladder.length - 1];
+// From the middle of a cell to its corner. The database also takes the earth to be a
+// thousandth larger than haversineKm does.
+const CELL_REACH_KM = 0.8;
+const EARTH_SIZE_MARGIN = 1.002;
 
-export const stationGeoKey = (
-  lat: number,
-  lng: number,
+export type NearbyCell = {
+  key: string;
+  center: LatLng;
+  /** Far enough for everybody who shares this cell. */
+  radiusKm: number | null;
+};
+
+export const nearbyCell = (
+  { lat, lng }: LatLng,
   radiusKm: number | null,
-  limit: number,
-): string => {
-  const cell = (n: number) => Math.round(n * 100) / 100;
-  const radiusKey =
-    radiusKm === null ? "all" : String(bucket(radiusKm, RADIUS_BUCKETS_KM));
-  const limitKey = bucket(limit, LIMIT_BUCKETS);
+): NearbyCell => {
+  const middle = (n: number) => Math.round(n * 100) / 100;
+  const center = { lat: middle(lat), lng: middle(lng) };
+  const bucket =
+    radiusKm === null
+      ? null
+      : (RADIUS_BUCKETS_KM.find((step) => radiusKm <= step) ?? radiusKm);
 
-  return `${STATION_GEO_PREFIX}${cell(lat)}:${cell(lng)}:${radiusKey}:${limitKey}`;
+  return {
+    key: `${STATION_GEO_PREFIX}${center.lat}:${center.lng}:${bucket ?? "all"}`,
+    center,
+    radiusKm:
+      bucket === null ? null : (bucket + CELL_REACH_KM) * EARTH_SIZE_MARGIN,
+  };
 };
 
 export const invalidateStation = async (id: string): Promise<void> => {

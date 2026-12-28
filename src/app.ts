@@ -92,7 +92,10 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 
 app.use(`/${IMAGE_PUBLIC_ROOT}`, express.static(IMAGE_UPLOAD_ROOT));
 
-app.set("trust proxy", 1);
+// Each proxy adds the address it was called from, and the limits count by what this
+// makes of it. One too few and all visitors share one allowance; one too many and
+// everybody can write down an address of their own.
+app.set("trust proxy", config.trustProxyHops);
 // ✅ session middleware now sees SESSION_SECRET
 app.use(sessionMiddleware);
 

@@ -1,7 +1,7 @@
 import type { IncomingMessage, Server as HttpServer } from "http";
-import type { RequestHandler } from "express";
+import type { Request, RequestHandler, Response } from "express";
 import type { SessionData } from "express-session";
-import { WebSocketServer, WebSocket } from "ws";
+import { WebSocketServer, WebSocket, type ServerOptions } from "ws";
 
 import ChargingTicket from "../models/charging-ticket";
 import {
@@ -28,6 +28,18 @@ const subscribers = new Map<SubscriberKey, Set<WebSocket>>();
 const chargingTimers = new Map<string, NodeJS.Timeout | null>();
 
 const CHARGING_PROGRESS_TICK_MS = 5000;
+
+// How often every open socket is asked whether it is still there, and still allowed.
+export const SOCKET_CHECK_MS = 30_000;
+
+const SOCKET_OPTIONS = {
+  noServer: true,
+  // The page only listens. Whatever it does send is read and thrown away.
+  maxPayload: 4 * 1024,
+  // How long a phone gets to say goodbye back. The default is 30 seconds, longer than a
+  // server that is stopping has. (Newer than the types.)
+  closeTimeout: 1000,
+} as ServerOptions;
 
 const addChargingProgressSubscriber = (key: SubscriberKey, ws: WebSocket) => {
   const existing = subscribers.get(key);
@@ -415,12 +427,67 @@ export const closeChargingProgressSockets = (code: number) => {
   activeWss = null;
 };
 
+// The session middleware wants a response to put its cookie on. A handshake has none.
+const noResponse = () =>
+  ({
+    getHeader: () => undefined,
+    setHeader: () => {},
+    end: () => {},
+  }) as unknown as Response;
+
 export const initChargingProgressWebSocketServer = (
   server: HttpServer,
   sessionMiddleware: RequestHandler
 ) => {
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer(SOCKET_OPTIONS);
   activeWss = wss;
+
+  /** Asks who sent this handshake, as things are now. */
+  const checkAgain = async ({ url, headers }: IncomingMessage) => {
+    // The handshake itself still has the session of back then, so this is a new request
+    // with the same cookie.
+    const request = { url, headers } as Request;
+    await new Promise<void>((resolve, reject) => {
+      sessionMiddleware(request, noResponse(), (err?: unknown) =>
+        err ? reject(err) : resolve()
+      );
+    });
+    return checkAccount(request.session);
+  };
+
+  /**
+   * A phone that loses its signal says nothing, and neither does a password change, so
+   * both have to be asked for as long as the socket is open.
+   */
+  const keepChecking = (ws: WebSocket, request: IncomingMessage) => {
+    let answered = true;
+    ws.on("pong", () => {
+      answered = true;
+    });
+
+    const check = async () => {
+      if (!answered) {
+        ws.terminate();
+        return;
+      }
+      answered = false;
+      ws.ping();
+
+      const account = await checkAgain(request);
+      // Not knowing is no reason to hang up.
+      if (!account.ok && account.status !== 503) {
+        ws.close(1008, account.message);
+      }
+    };
+
+    const timer = setInterval(() => {
+      check().catch((err) => {
+        logger.warn({ err }, "Failed to check an open socket");
+      });
+    }, SOCKET_CHECK_MS);
+    timer.unref();
+    ws.on("close", () => clearInterval(timer));
+  };
 
   server.on("upgrade", (request, socket, head) => {
     // Node takes its own error handler off the socket for an upgrade, and ws only
@@ -456,12 +523,6 @@ export const initChargingProgressWebSocketServer = (
       return;
     }
 
-    const fakeRes = {
-      getHeader: () => undefined,
-      setHeader: () => {},
-      end: () => {},
-    } as any;
-
     const openSocket = async () => {
       // authMiddleware never sees a handshake, so the account is checked here.
       const check = await checkAccount(
@@ -482,7 +543,7 @@ export const initChargingProgressWebSocketServer = (
       });
     };
 
-    sessionMiddleware(request as any, fakeRes, (err) => {
+    sessionMiddleware(request as any, noResponse(), (err) => {
       if (err) {
         refuse("500 Internal Server Error");
         return;
@@ -597,6 +658,7 @@ export const initChargingProgressWebSocketServer = (
   };
 
   wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
+    keepChecking(ws, request);
     welcome(ws, request).catch((err) => {
       // Nobody waits for this either. The socket stays open for later progress, but it
       // is told nothing now: "no ticket" would be a guess.

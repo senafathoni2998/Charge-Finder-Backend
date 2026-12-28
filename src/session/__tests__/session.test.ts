@@ -12,7 +12,8 @@ type CookieOptions = {
 
 type SessionOptions = { cookie: CookieOptions };
 
-const sessionFactory = jest.fn((_options: SessionOptions) => "session-middleware");
+const withSession = jest.fn();
+const sessionFactory = jest.fn((_options: SessionOptions) => withSession);
 
 jest.mock("express-session", () => ({
   __esModule: true,
@@ -26,10 +27,8 @@ jest.mock("connect-redis", () => ({
   },
 }));
 
-jest.mock("../redis", () => ({
-  __esModule: true,
-  default: { isOpen: true },
-}));
+const mockRedis = { isOpen: true, isReady: true };
+jest.mock("../redis", () => ({ __esModule: true, default: mockRedis }));
 
 // config.ts only supplies harmless secret defaults when NODE_ENV === "test", and
 // every case here overrides NODE_ENV, so the secrets have to come from the caller.
@@ -70,5 +69,40 @@ describe("session cookie policy", () => {
   it("is always httpOnly", () => {
     expect(loadSession({ NODE_ENV: "production" }).httpOnly).toBe(true);
     expect(loadSession({ NODE_ENV: "development" }).httpOnly).toBe(true);
+  });
+});
+
+describe("sessionMiddleware", () => {
+  const next = jest.fn();
+  const handle = () => {
+    const { default: sessionMiddleware } = require("../session");
+    sessionMiddleware({ headers: {} }, {}, next);
+  };
+
+  beforeEach(() => {
+    withSession.mockClear();
+    next.mockClear();
+  });
+
+  afterEach(() => {
+    mockRedis.isReady = true;
+  });
+
+  it("looks the session up", () => {
+    handle();
+
+    expect(withSession).toHaveBeenCalledWith({ headers: {} }, {}, expect.any(Function));
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  // An error here would stop every request that carries a cookie, also the ones for the
+  // map, which needs no session at all.
+  it("lets the request go on without one while Redis is away", () => {
+    mockRedis.isReady = false;
+
+    handle();
+
+    expect(withSession).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledWith();
   });
 });

@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  # docker-publish.yml runs these before it publishes anything.
+  workflow_call:
 
 jobs:
   test:

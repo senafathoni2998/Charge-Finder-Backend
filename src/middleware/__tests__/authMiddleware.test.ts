@@ -81,7 +81,7 @@ describe("authMiddleware", () => {
       expect(res.status).not.toHaveBeenCalled();
     });
 
-    it("returns 401 if session is not present", async () => {
+    it("returns 503 if the session could not be looked up", async () => {
       const req = buildReq({
         method: "GET",
         session: undefined,
@@ -91,8 +91,8 @@ describe("authMiddleware", () => {
 
       await authMiddleware(req as any, res as any, next);
 
-      expect(res.status).toHaveBeenCalledWith(401);
-      expect(res.json).toHaveBeenCalledWith({ message: "Unauthorized" });
+      expect(res.status).toHaveBeenCalledWith(503);
+      expect(res.json).toHaveBeenCalledWith({ message: "Authentication check failed." });
       expect(next).not.toHaveBeenCalled();
     });
 

@@ -287,6 +287,11 @@ const login = async (req: Request, res: Response, next: NextFunction) => {
  * @note Client should also delete JWT token from local storage
  */
 const logout = async (req: Request, res: Response, next: NextFunction) => {
+  // Redis is away, so the session is still there and would work again afterwards.
+  if (!req.session) {
+    return res.status(503).json({ message: "Logout failed" });
+  }
+
   // Destroy session and clear cookie
   req.session.destroy((err) => {
     if (err) return res.status(500).json({ message: "Logout failed" });
@@ -300,8 +305,9 @@ const logout = async (req: Request, res: Response, next: NextFunction) => {
  * Retrieves current session information
  *
  * @purpose Endpoint to check if user is logged in and get session details
- * @returns JSON response with session ID, user info, and login status
- * @note Used by frontend to restore authentication state on page reload
+ * @returns JSON response with user info and login status, and why not when the account
+ * is suspended
+ * @note The frontend asks this when it opens, and when another request is refused
  */
 const getSession = async (req: Request, res: Response) => {
   const check = await checkAccount(req.session);
@@ -311,10 +317,15 @@ const getSession = async (req: Request, res: Response) => {
     return res.status(503).json({ message: check.message });
   }
 
+  if (check.ok) {
+    return res.status(200).json({ user: check.user, isLoggedIn: true });
+  }
+
   res.status(200).json({
-    sessionId: req.sessionID,
-    user: check.ok ? check.user : null,
-    isLoggedIn: check.ok,
+    user: null,
+    isLoggedIn: false,
+    // Signing in again does not help somebody who is suspended.
+    ...(check.status === 403 ? { message: check.message } : {}),
   });
 };
 

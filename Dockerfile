@@ -23,6 +23,11 @@ RUN npm ci --omit=dev && npm cache clean --force
 
 COPY --from=builder /app/dist ./dist
 
+# Whoever breaks into the app should not be root in here as well. Uploaded photos are
+# the only thing that it writes. A new volume takes over the owner of this folder.
+RUN mkdir -p uploads/images && chown -R node:node uploads
+USER node
+
 EXPOSE 5000
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=20s --retries=3 \

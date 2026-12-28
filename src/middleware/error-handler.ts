@@ -4,6 +4,8 @@ import HttpError from "../models/http-error";
 import { NotFoundError } from "../errors";
 import { logger } from "../logger";
 
+const UNKNOWN_ERROR = "An unknown error occurred!";
+
 const isHttpStatus = (value: unknown): value is number =>
   typeof value === "number" && value >= 400 && value <= 599;
 
@@ -32,7 +34,7 @@ export const errorHandler = (
   }
 
   let status = 500;
-  let message = "An unknown error occurred!";
+  let message = UNKNOWN_ERROR;
 
   if (error instanceof HttpError) {
     status = isHttpStatus(error.code) ? error.code : 500;
@@ -59,12 +61,15 @@ export const errorHandler = (
   } else if (isHttpStatus(error?.code)) {
     status = error.code;
     message = error.message || message;
-  } else if (error instanceof Error && error.message) {
-    message = error.message;
   }
 
   if (status >= 500) {
     logger.error({ err: error }, "Unhandled error");
+    // Only an HttpError was written for whoever reads the answer. Anything else can name
+    // hosts, files and values from the inside.
+    if (!(error instanceof HttpError)) {
+      message = UNKNOWN_ERROR;
+    }
   }
 
   res.status(status).json({ message });

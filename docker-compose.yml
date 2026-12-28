@@ -21,7 +21,7 @@ services:
     command: >
       redis-server
       --maxmemory 256mb
-      --maxmemory-policy allkeys-lru
+      --maxmemory-policy volatile-ttl
       --appendonly yes
     ports:
       - "6379:6379"

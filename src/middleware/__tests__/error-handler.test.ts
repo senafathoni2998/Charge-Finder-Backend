@@ -1,6 +1,7 @@
 import { errorHandler, notFoundHandler } from "../error-handler";
 import HttpError from "../../models/http-error";
 import { NotFoundError } from "../../errors";
+import { logger } from "../../logger";
 
 const buildRes = () => {
   const res: any = {};
@@ -75,11 +76,27 @@ describe("error-handler middleware", () => {
       expect(res.json).toHaveBeenCalledWith({ message: "File too large" });
     });
 
-    it("falls back to 500 for an unknown Error", () => {
+    // What went wrong inside the server is not for whoever is on the other side: a
+    // database error names hosts, collections and values.
+    it.each([
+      [500, new Error("connect ECONNREFUSED mongodb.internal:27017")],
+      [503, Object.assign(new Error("pool of 10.0.0.4 is closed"), { statusCode: 503 })],
+      [500, Object.assign(new Error("/app/dist/secret.js"), { code: 500 })],
+    ])("keeps the details of a %i that nobody wrote for a visitor", (status, err) => {
+      const logged = jest.spyOn(logger, "error").mockImplementation(() => undefined);
       const res = buildRes();
-      errorHandler(new Error("boom"), {} as any, res, jest.fn());
-      expect(res.status).toHaveBeenCalledWith(500);
-      expect(res.json).toHaveBeenCalledWith({ message: "boom" });
+      errorHandler(err, {} as any, res, jest.fn());
+
+      expect(res.status).toHaveBeenCalledWith(status);
+      expect(res.json).toHaveBeenCalledWith({ message: "An unknown error occurred!" });
+      expect(logged).toHaveBeenCalledWith({ err }, "Unhandled error");
+      logged.mockRestore();
+    });
+
+    it("passes on what was written for a visitor, also in a 5xx", () => {
+      const res = buildRes();
+      errorHandler(new HttpError("Logout failed", 503), {} as any, res, jest.fn());
+      expect(res.json).toHaveBeenCalledWith({ message: "Logout failed" });
     });
 
     it("delegates to next when headers are already sent", () => {

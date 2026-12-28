@@ -16,6 +16,12 @@ const SIGNED_OUT: AccountCheck = {
   message: "Unauthorized",
 };
 
+const NOT_CHECKED: AccountCheck = {
+  ok: false,
+  status: 503,
+  message: "Authentication check failed.",
+};
+
 /**
  * Marks which password a session was started with.
  *
@@ -38,7 +44,12 @@ const stampOf = (passwordChangedAt?: Date | null) =>
 export const checkAccount = async (
   session?: Partial<SessionData> | null,
 ): Promise<AccountCheck> => {
-  const sessionUser = session?.user;
+  // Every request has a session, unless Redis could not be asked for it.
+  if (!session) {
+    return NOT_CHECKED;
+  }
+
+  const sessionUser = session.user;
   if (!sessionUser) {
     return SIGNED_OUT;
   }
@@ -54,7 +65,7 @@ export const checkAccount = async (
       .select({ role: 1, status: 1, passwordChangedAt: 1 })
       .lean()) as AccountSnapshot | null;
   } catch (err) {
-    return { ok: false, status: 503, message: "Authentication check failed." };
+    return NOT_CHECKED;
   }
 
   if (
