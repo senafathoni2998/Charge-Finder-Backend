@@ -14,6 +14,7 @@ import {
   updateVehicleBatteryPercentage,
 } from "../services/charging-ticket-service";
 import { checkAccount } from "../services/account-session";
+import { tellAboutCharging } from "../services/push/charging-news";
 import { isAllowedOrigin } from "../utils/origins";
 import { logger } from "../logger";
 
@@ -82,6 +83,9 @@ export const broadcastChargingProgress = (
   key: SubscriberKey,
   payload: unknown
 ) => {
+  const [user, station] = key.split(":");
+  tellAboutCharging(user, station, payload);
+
   const existing = subscribers.get(key);
   if (!existing) {
     return;

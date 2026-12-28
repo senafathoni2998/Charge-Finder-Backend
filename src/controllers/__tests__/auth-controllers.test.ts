@@ -26,6 +26,9 @@ jest.mock("jsonwebtoken", () => ({
   sign: jest.fn(),
 }));
 
+// Tested against a real database, in src/__dbtests__/push.test.ts.
+jest.mock("../../services/push/push", () => ({ forgetDevices: jest.fn() }));
+
 jest.mock("../../utils/image-paths", () => ({
   getPublicImagePathFromFile: jest.fn(),
 }));

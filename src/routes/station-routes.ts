@@ -180,6 +180,14 @@ router.get(
   stationControllers.getTicketQuote
 );
 
+// --- "Tell me when a port is free" ---
+router
+  .route("/:stationId/watch")
+  .all(idField("stationId"))
+  .get(stationControllers.getWatch)
+  .post(stationControllers.watchStation)
+  .delete(stationControllers.unwatchStation);
+
 // --- Station check-ins ---
 // A driver's report of what they actually found. Deliberately NOT gated on having
 // charged here (unlike reviews): the most valuable report comes from someone who

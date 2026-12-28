@@ -7,6 +7,7 @@ import {
   fetchChargingHistoryBetween,
   fetchChargingHistoryForUser,
 } from "../services/charging-history-service";
+import { forgetDevices } from "../services/push/push";
 import {
   deletePublicImageFile,
   getPublicImagePathFromFile,
@@ -173,6 +174,7 @@ const passwordUpdate = async (
 
   // Every session of this account just stopped counting, this one included.
   await keepSignedIn(req, user);
+  await forgetDevices(user.id);
 
   // Send success response
   // Status 200 = OK, password has been successfully changed

@@ -83,6 +83,12 @@ const envSchema = z.object({
     "can only be on this computer",
   ),
 
+  // Notifications in the browser: 32 bytes as base64url, see the README for how to make one
+  VAPID_PRIVATE_KEY: z.preprocess(
+    (value) => value || undefined,
+    z.string().regex(/^[\w-]{43}$/, "is not a key: see the README for how to make one").optional(),
+  ),
+
   // Feature flags / misc
   DISABLE_SIGNUP: z.string().optional(),
   ENABLE_DEMO_DATA: z.string().optional(),
@@ -92,6 +98,9 @@ const envSchema = z.object({
 }).refine((env) => !env.MIDTRANS_SERVER_KEY || env.APP_URL, {
   path: ["APP_URL"],
   message: "is required with MIDTRANS_SERVER_KEY, to come back to after paying",
+}).refine((env) => !env.VAPID_PRIVATE_KEY || env.APP_URL, {
+  path: ["APP_URL"],
+  message: "is required with VAPID_PRIVATE_KEY, to say who sends the notifications",
 });
 
 const parsed = envSchema.safeParse(envSource);
@@ -162,6 +171,8 @@ export const config = {
     snapUrl: env.MIDTRANS_URL ?? "https://app.sandbox.midtrans.com",
     apiUrl: env.MIDTRANS_URL ?? "https://api.sandbox.midtrans.com",
   },
+
+  push: { privateKey: env.VAPID_PRIVATE_KEY },
 
   disableSignup: asBool(env.DISABLE_SIGNUP),
   // Seeding is a migration, not a boot step. It ran on every start, on every

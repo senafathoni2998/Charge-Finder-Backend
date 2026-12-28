@@ -38,6 +38,7 @@ import { ensureDemoData } from "./startup/ensure-demo-data";
 import { refreshStaleTrust } from "./services/station-check-in-service";
 import { ensureVehicleBatteryDefaults } from "./services/vehicle-battery-service";
 import { sweepPayments } from "./services/payment/payments";
+import { sweepWatches } from "./services/push/station-watch";
 import { sweepCharging } from "./startup/charging-sweep";
 import { createShutdownHandler } from "./startup/shutdown";
 import { requestLogger } from "./middleware/request-logger";
@@ -57,6 +58,7 @@ const reservationRoutes = require("./routes/reservation-routes");
 const tripRoutes = require("./routes/trip-routes");
 const paymentRoutes = require("./routes/payment-routes");
 const placeRoutes = require("./routes/place-routes");
+const pushRoutes = require("./routes/push-routes");
 
 const app = express();
 const server = http.createServer(app);
@@ -233,6 +235,8 @@ app.use("/api/trips", tripRoutes);
 
 app.use("/api/places", placeRoutes);
 
+app.use("/api/push", pushRoutes);
+
 app.use(notFoundHandler);
 
 app.use(errorHandler);
@@ -269,6 +273,7 @@ const start = async () => {
   const reconcileTimer = setInterval(() => {
     void sweepCharging();
     void sweepPayments();
+    void sweepWatches();
     void refreshStaleTrust();
   }, RECONCILE_INTERVAL_MS);
   reconcileTimer.unref?.();

@@ -17,6 +17,7 @@ import { clearChargingProgressTimer } from "../realtime/charging-progress";
 import { keepSignedIn } from "../services/account-session";
 import { adjustStationConnectorAvailability } from "../services/charging-ticket-service";
 import { dropTickets, payBack } from "../services/payment/payments";
+import { forgetAccount, forgetDevices } from "../services/push/push";
 import { findStationIssues } from "../services/station-issues";
 import { isDuplicateKeyError } from "../utils/duplicate-key";
 import {
@@ -280,6 +281,9 @@ const updateUser = async (req: Request<{ userId: string }>, res: Response, next:
   if (ownAccount && typeof password === "string") {
     await keepSignedIn(req, user);
   }
+  if (typeof password === "string" || status === "suspended") {
+    await forgetDevices(userId);
+  }
 
   // Clean up old profile image if it was replaced
   if (req.file && previousImagePath && previousImagePath !== nextImagePath) {
@@ -362,6 +366,7 @@ const deleteUser = async (req: Request<{ userId: string }>, res: Response, next:
       await ChargingHistory.deleteMany({ user: userId }).session(session);
       await Reservation.deleteMany({ user: userId }).session(session);
       await Trip.deleteMany({ user: userId }).session(session);
+      await forgetAccount(userId, session);
 
       // Reviews and condition reports are about the station, so they stay, under an id
       // that is nobody's. One id for the whole account: the trust score counts people,

@@ -8,6 +8,7 @@ import Reservation from "../../models/reservation";
 import Station, { toGeoPoint } from "../../models/station";
 import { possibleFreePorts } from "../../services/free-ports";
 import { dropTickets, payBack } from "../../services/payment/payments";
+import { tellWatchers } from "../../services/push/station-watch";
 import { forgetRealStations } from "../../services/real-stations";
 import { invalidateStation } from "../../services/station-cache";
 import { isDuplicateKeyError } from "../../utils/duplicate-key";
@@ -227,6 +228,8 @@ const updateStation = async (
   }
 
   await invalidateStation(station.id);
+  // It can be open again, or have more ports.
+  void tellWatchers(station.id);
 
   res.status(200).json({
     message: "Station updated successfully!",
@@ -239,11 +242,10 @@ const updateStation = async (
  * 
  * @purpose Admin endpoint to remove a station from the system
  * @validates The station exists, and nobody is charging there
- * @behavior Cancels the reservations that are not over yet
+ * @behavior Cancels the reservations that are not over yet, and the tickets that were not
+ *   used. Whoever paid for one gets their money back
  * @body stationId
  * @returns JSON response confirming deletion
- * @warning Tickets that were bought but not used stay behind without a station. Once
- *   people really pay for them, they need their money back.
  */
 const deleteStation = async (
   req: Request,

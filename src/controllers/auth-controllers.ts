@@ -10,6 +10,7 @@ import {
   findByResetToken,
   sendResetLink,
 } from "../services/password-reset";
+import { forgetDevices } from "../services/push/push";
 import { isDuplicateKeyError } from "../utils/duplicate-key";
 import { getPublicImagePathFromFile } from "../utils/image-paths";
 import { languageOf } from "../utils/language";
@@ -372,6 +373,7 @@ const resetPassword = async (req: Request, res: Response, next: NextFunction) =>
       new HttpError("This link no longer works. Ask for a new one.", 422),
     );
   }
+  await forgetDevices(account.id);
   await forgetWrongPasswords(account.email, req);
 
   try {

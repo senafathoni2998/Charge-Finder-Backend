@@ -201,6 +201,14 @@ node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 >
 > The money goes back when a paid ticket is cancelled before use, or its station is deleted. A charge that is stopped halfway still costs the ticket.
 
+**Notifications (optional)**
+
+| Name | Required? | Description | Default |
+|---|---|---|---|
+| `VAPID_PRIVATE_KEY` | No | Lets this server send notifications to browsers, also while the app is closed there. Make one with `openssl rand -base64 32 \| tr '+/' '-_' \| tr -d '='`, and keep it: with another one nobody gets anything until they ask again. Without it there are none | (empty) |
+
+> Used when a charge is done or reaches the level that somebody asked for, and when a port gets free at a sample station that was full. It needs `APP_URL` as well, to say who sends them. On an iPhone they only work when the app is on the home screen.
+
 **Distances by road (optional)**
 
 | Name | Required? | Description | Default |
@@ -305,6 +313,9 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 | GET | `/api/stations/:stationId/active-ticket` | auth | Caller's current ticket for the station (or null) |
 | POST | `/api/stations/:stationId/reviews` | auth + eligible | Create/update caller's review (must have a completed session here); 201 create / 200 update |
 | GET | `/api/stations/:stationId/reviews/me` | auth | Caller's own review for the station |
+| GET | `/api/stations/:stationId/watch` | auth | Whether the caller hears when a port is free here (`until`), and whether that is possible (`available`) |
+| POST | `/api/stations/:stationId/watch` | auth | Tells the caller once, within three hours, when a port that fits their car is free. Only at a sample. Nothing is reserved |
+| DELETE | `/api/stations/:stationId/watch` | auth | Not any more |
 | DELETE | `/api/stations/:stationId/reviews` | auth | Delete caller's own review |
 | DELETE | `/api/stations/:stationId/reviews/:reviewId` | admin | Moderate: delete any review and recompute rating |
 
@@ -341,6 +352,14 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 | Method | Path | Access | Description |
 |---|---|---|---|
 | POST | `/api/payments/midtrans` | public | For Midtrans, to say that something happened to an order (`order_id`). It is only a reason to ask Midtrans, whose own answer counts |
+
+### Notifications — `/api/push`
+
+| Method | Path | Access | Description |
+|---|---|---|---|
+| GET | `/api/push/key` | auth | The key that a browser needs to accept our messages, or `null` while there are none |
+| POST | `/api/push/subscriptions` | auth | Sends them to this browser from now on: `endpoint` and `keys` as the browser gives them, and `language`. At most ten browsers per account |
+| DELETE | `/api/push/subscriptions` | auth | Not any more (`endpoint`) |
 
 ### Vehicles — `/api/vehicles`
 

@@ -43,6 +43,22 @@ describe("TRUST_PROXY_HOPS", () => {
   });
 });
 
+describe("VAPID_PRIVATE_KEY", () => {
+  const APP_URL = "https://app.test";
+  const key = "yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw";
+
+  it("is a key, or not set", () => {
+    expect(configWith({ VAPID_PRIVATE_KEY: key, APP_URL }).push.privateKey).toBe(key);
+    expect(configWith({ VAPID_PRIVATE_KEY: "" }).push.privateKey).toBeUndefined();
+    expect(() => configWith({ VAPID_PRIVATE_KEY: "secret", APP_URL })).toThrow("VAPID_PRIVATE_KEY");
+  });
+
+  // Apple refuses messages that do not say who sends them.
+  it("needs to know who we are", () => {
+    expect(() => configWith({ VAPID_PRIVATE_KEY: key })).toThrow("APP_URL");
+  });
+});
+
 describe("payments", () => {
   const KEY = { MIDTRANS_SERVER_KEY: "SB-Mid-server-x", APP_URL: "https://app.test" };
 
