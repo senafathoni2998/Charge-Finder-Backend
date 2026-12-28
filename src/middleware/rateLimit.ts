@@ -22,6 +22,8 @@ type RateLimitOptions = {
    * an attacker is most likely probing.
    */
   failClosed?: boolean;
+  /** One count for all the addresses together, instead of one for each of them. */
+  together?: boolean;
   /** Who to count, instead of the account or address that sent the request. */
   identityFrom?: (req: Request) => unknown;
   /**
@@ -93,6 +95,8 @@ export const API_ADDRESSES: ReadonlySet<string> = new Set([
   "/api/auth/logout",
   "/api/auth/session",
   "/api/auth/signup",
+  "/api/places/at",
+  "/api/places/search",
   "/api/profile",
   "/api/profile/charging-history",
   "/api/profile/update-password",
@@ -206,7 +210,7 @@ export const createRateLimitMiddleware = (options: RateLimitOptions = {}) => {
       identity.length <= MAX_IDENTITY_LENGTH
         ? `id:${identity.trim().toLowerCase()}`
         : resolveClientKey(req);
-    const routeKey = resolveRouteKey(req);
+    const routeKey = options.together ? "all" : resolveRouteKey(req);
     const redisKey = `${keyPrefix}:${identityKey}:${routeKey}`;
 
     try {

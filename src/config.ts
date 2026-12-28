@@ -57,6 +57,10 @@ const envSchema = z.object({
   SIGNUP_RATE_LIMIT_WINDOW_MS: positiveInt(3_600_000),
   SIGNUP_RATE_LIMIT_MAX: positiveInt(5),
 
+  // Place search
+  NOMINATIM_URL: z.string().optional(),
+  NOMINATIM_USER_AGENT: z.string().optional(),
+
   // Feature flags / misc
   DISABLE_SIGNUP: z.string().optional(),
   ENABLE_DEMO_DATA: z.string().optional(),
@@ -110,6 +114,11 @@ export const config = {
     max: env.RATE_LIMIT_MAX,
     signupWindowMs: env.SIGNUP_RATE_LIMIT_WINDOW_MS,
     signupMax: env.SIGNUP_RATE_LIMIT_MAX,
+  },
+
+  nominatim: {
+    url: env.NOMINATIM_URL || "https://nominatim.openstreetmap.org",
+    userAgent: env.NOMINATIM_USER_AGENT || "ev-station-map",
   },
 
   disableSignup: asBool(env.DISABLE_SIGNUP),

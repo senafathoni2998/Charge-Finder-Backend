@@ -215,6 +215,9 @@ const geoNearWithin = (center: LatLng, radiusKm: number, limit: number) =>
         distanceField: "distanceMeters",
         spherical: true,
         maxDistance: radiusKm * 1000,
+        // Whoever follows the plan would arrive there with an empty battery. One that is
+        // full at the moment stays: by the time they are there, it need not be.
+        query: { status: { $ne: "OFFLINE" } },
       },
     },
     { $limit: limit },
@@ -312,6 +315,7 @@ const runPlan = async (
       origin: inputs.origin,
       destination: inputs.destination,
       fullRangeKm: inputs.fullRangeKm,
+      efficiencyKwhPer100Km: inputs.efficiencyKwhPer100Km,
       startBatteryPercent: inputs.startBatteryPercent,
       bufferPercent: inputs.bufferPercent,
       chargeToPercent: inputs.chargeToPercent,

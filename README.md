@@ -27,7 +27,7 @@ The frontend authenticates against this API using session cookies and subscribes
 
 **Reservations, trips & vehicles**
 - Connector-port reservations with booking-window rules, capacity/overlap enforcement, and availability lookups.
-- Range-aware trip planner: bounded backtracking route search that inserts charging stops based on battery, buffer, detour, connector, and power constraints (stateless plan or saved trip).
+- Range-aware trip planner: finds the fastest route, driving and charging together, with stops based on battery, buffer, detour, connector, and power constraints (stateless plan or saved trip). Distances are estimates: a straight line times 1.4.
 - Per-user vehicle garage (max 3) with active-vehicle selection and simulated idle battery drain.
 - Charging history as an immutable, denormalized record of every finished session.
 
@@ -87,7 +87,7 @@ Authentication is **session-cookie based** (cookie name `sid`), and the WebSocke
 src/
 ├── app.ts                 # Entry point: middleware wiring, route mounting, startup sequence
 ├── config.ts              # Zod-validated, fail-fast configuration loader
-├── routes/                # Express routers (auth, admin, profile, vehicle, station, reservation, trip)
+├── routes/                # Express routers (auth, admin, profile, vehicle, station, reservation, trip, place)
 ├── controllers/           # Request handlers
 │   ├── station/           # Station reads, admin CRUD, reviews …
 │   │   └── charging/      # request / start / progress / complete / cancel
@@ -98,6 +98,7 @@ src/
 │   ├── reservation-service.ts
 │   ├── station-review-service.ts
 │   ├── station-cache.ts
+│   ├── place-search.ts    # Places by name, addresses by place (Nominatim)
 │   ├── vehicle-battery-service.ts
 │   └── charging-history-service.ts
 ├── models/                # Mongoose schemas (Station, User, Vehicle, Reservation,
@@ -174,6 +175,15 @@ node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 | `SIGNUP_RATE_LIMIT_WINDOW_MS` | No | Window (ms) for signups, login attempts and password changes | `3600000` |
 | `SIGNUP_RATE_LIMIT_MAX` | No | Max signups per IP address, wrong passwords per account from one address, and password changes per account, per window. From all addresses together an account gets 20 times as many wrong passwords | `5` |
 | `TRUST_PROXY_HOPS` | No | How many proxies stand between the visitors and this server. The limits count by the address that follows from it | `1` |
+
+**Place search** (used to plan trips and to add stations)
+
+| Name | Required? | Description | Default |
+|---|---|---|---|
+| `NOMINATIM_USER_AGENT` | In production | Who is asking, for [Nominatim](https://operations.osmfoundation.org/policies/nominatim/): the name of the app and how to reach you | `ev-station-map` |
+| `NOMINATIM_URL` | No | Another server that speaks the same language, such as your own | `https://nominatim.openstreetmap.org` |
+
+> All searches together go out at one a second, and an answer is kept for a day. This is counted per process.
 
 **Feature flags & defaults**
 
@@ -278,6 +288,13 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 | GET | `/api/trips/` | auth | Caller's saved trips, newest first |
 | GET | `/api/trips/:tripId` | owner | A single saved trip |
 | DELETE | `/api/trips/:tripId` | owner | Delete a saved trip |
+
+### Places — `/api/places`
+
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| POST | `/api/places/search` | auth | Places in Indonesia by name (`text`, `language`), at most five |
+| POST | `/api/places/at` | auth | The address of a place (`lat`, `lng`, `language`), or `null` |
 
 ### Vehicles — `/api/vehicles`
 

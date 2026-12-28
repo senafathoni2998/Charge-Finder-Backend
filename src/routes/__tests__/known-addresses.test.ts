@@ -13,6 +13,7 @@ import { API_ADDRESSES } from "../../middleware/rateLimit";
 const MOUNTED_AT: Record<string, string> = {
   "admin-routes.ts": "/api/admin",
   "auth-routes.ts": "/api/auth",
+  "place-routes.ts": "/api/places",
   "profile-routes.ts": "/api/profile",
   "reservation-routes.ts": "/api/reservations",
   "station-routes.ts": "/api/stations",

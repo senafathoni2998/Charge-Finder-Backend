@@ -54,6 +54,7 @@ const vehicleRoutes = require("./routes/vehicle-routes");
 const stationRoutes = require("./routes/station-routes");
 const reservationRoutes = require("./routes/reservation-routes");
 const tripRoutes = require("./routes/trip-routes");
+const placeRoutes = require("./routes/place-routes");
 
 const app = express();
 const server = http.createServer(app);
@@ -222,6 +223,8 @@ app.use("/api/stations", stationRoutes);
 app.use("/api/reservations", reservationRoutes);
 
 app.use("/api/trips", tripRoutes);
+
+app.use("/api/places", placeRoutes);
 
 app.use(notFoundHandler);
 
