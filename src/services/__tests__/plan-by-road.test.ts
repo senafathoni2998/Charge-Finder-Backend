@@ -42,6 +42,8 @@ const params = (over: Partial<PlanParams> = {}): PlanParams => ({
 // Stands in for OSRM. Knows how long the road is between two places, in km.
 let roadKm: (from: number, to: number) => number;
 let refuse: { status: number; body: unknown } | null;
+/** How far the nearest road is from every place that is asked about. */
+let metresOff: number;
 let asked: { east: number[]; url: URL; headers: http.IncomingHttpHeaders }[];
 const osrm = http.createServer((req, res) => {
   const url = new URL(req.url as string, "http://osrm.test");
@@ -56,9 +58,14 @@ const osrm = http.createServer((req, res) => {
     return { distance: km * 1000, duration: (km / 75) * 3600 };
   });
   res.writeHead(refuse?.status ?? 200, { "Content-Type": "application/json" });
+  const waypoints = east.map(() => ({ distance: metresOff }));
   res.end(
     JSON.stringify(
-      refuse?.body ?? { code: "Ok", routes: [{ legs, geometry: `line of ${east.join()}` }] },
+      refuse?.body ?? {
+        code: "Ok",
+        routes: [{ legs, geometry: `line of ${east.join()}` }],
+        waypoints,
+      },
     ),
   );
 });
@@ -88,6 +95,7 @@ beforeEach(() => {
   mockKept.clear();
   asked = [];
   refuse = null;
+  metresOff = 40;
   // A fifth longer than the straight line, everywhere.
   roadKm = (from, to) => Math.abs(to - from) * 1.2;
   jest.resetModules();
@@ -246,6 +254,14 @@ describe("without an answer", () => {
     expect(answer).toMatchObject(estimated);
     expect(answer.road).toBeUndefined();
     expect(answer.legs[0].minutes).toBeUndefined();
+  });
+
+  // It starts at the nearest road, however far that is, and leaves out the way there.
+  it("a road that begins somewhere else does not count", async () => {
+    metresOff = 2500;
+    const answer = await plan();
+    expect(answer).toMatchObject(estimated);
+    expect(answer.road).toBeUndefined();
   });
 
   it("asks again the next time", async () => {

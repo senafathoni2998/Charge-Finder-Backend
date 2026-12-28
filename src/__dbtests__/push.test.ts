@@ -15,6 +15,7 @@ import User from "../models/user";
 import { broadcastChargingProgress } from "../realtime/charging-progress";
 import { sweepWatches, tellWatchers } from "../services/push/station-watch";
 import { publicKeyOf } from "../services/push/web-push";
+import { DEMO_USER } from "../startup/data/demo-data";
 import {
   call,
   connector,
@@ -158,6 +159,19 @@ describe("a device", () => {
     expect((await save(await makeUser(), makeBrowser())).status).toBe(503);
   });
 
+  // Everybody can sign in on it. Weeks later a visitor would still hear of the cars of
+  // others.
+  it("is not remembered for the example account", async () => {
+    const user = await makeUser({ email: DEMO_USER.email });
+    const station = await makeStation();
+    const params = { stationId: station.id };
+    expect((await call(getPushKey, { user })).body).toEqual({ key: null });
+    expect((await save(user, makeBrowser())).status).toBe(503);
+    expect(await devicesOf(user)).toHaveLength(0);
+    expect((await call(getWatch, { user, params })).body).toEqual({ available: false, until: null });
+    expect((await call(watchStation, { user, params })).status).toBe(503);
+  });
+
   // Somebody else has it now, or that is what the change is about.
   it.each([
     ["the password changes", async (id: string) => {
@@ -260,6 +274,19 @@ describe("waiting for a free port", () => {
     await tellWatchers(station.id);
     expect(inboxOf(phone)).toEqual([]);
     expect(await StationWatch.countDocuments({ user: user._id })).toBe(1);
+  });
+
+  // The page lets them choose, without changing which car they use elsewhere.
+  it("goes by the car that they came with", async () => {
+    const { station, user, phone } = await waiting();
+    const other = await makeVehicle(user._id, { active: false, connector_type: ["CHAdeMO"] });
+    const stranger = await makeVehicle((await makeUser())._id, { connector_type: ["CHAdeMO"] });
+    const watchFor = (vehicleId: string) =>
+      call(watchStation, { user, params: { stationId: station.id }, body: { vehicleId } });
+    expect((await watchFor(stranger.id)).status).toBe(404);
+    expect((await watchFor(other.id)).status).toBe(201);
+    await tellWatchers(station.id);
+    expect(inboxOf(phone)[0].body).toMatch(/^CHAdeMO di Rest Area/);
   });
 
   // It was taken again in the same moment, or the station closed.

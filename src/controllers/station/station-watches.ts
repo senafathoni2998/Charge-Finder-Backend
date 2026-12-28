@@ -7,7 +7,7 @@ import HttpError from "../../models/http-error";
 import Station from "../../models/station";
 import StationWatch from "../../models/station-watch";
 import Vehicle from "../../models/vehicle";
-import { isPushOn } from "../../services/push/push";
+import { canHear } from "../../services/push/push";
 import { watch } from "../../services/push/station-watch";
 import { onlyAtSamples } from "../../services/real-stations";
 
@@ -20,22 +20,24 @@ const whoAndWhere = (req: Request) => {
 /** Whether this person hears of a free port here, until when, and whether they can. */
 const getWatch = asyncHandler(async (req, res) => {
   const theirs = whoAndWhere(req);
-  const waiting = isPushOn()
+  const available = await canHear(theirs.user);
+  const waiting = available
     ? await StationWatch.findOne({ ...theirs, expiresAt: { $gt: new Date() } }).lean()
     : null;
-  res.status(200).json({ available: isPushOn(), until: waiting?.expiresAt ?? null });
+  res.status(200).json({ available, until: waiting?.expiresAt ?? null });
 });
 
 /**
  * Tells somebody once when a port that fits their car is free here
  *
  * @params stationId
+ * @body vehicleId (optional, otherwise the car in use)
  * @returns JSON response with `until`
  * @note Nothing is reserved, and everybody who waits is told at the same time
  */
 const watchStation = asyncHandler(async (req, res) => {
   const { user, station: stationId } = whoAndWhere(req);
-  if (!isPushOn()) {
+  if (!(await canHear(user))) {
     throw new HttpError("Notifications aren't available yet.", 503);
   }
   const station = await Station.findById(stationId, { source: 1 });
@@ -43,7 +45,12 @@ const watchStation = asyncHandler(async (req, res) => {
   // Nobody says how many ports of a real one are free.
   onlyAtSamples(station);
 
-  const car = await Vehicle.findOne({ owner: user, active: true }, { connector_type: 1 }).lean();
+  const { vehicleId } = req.body ?? {};
+  const car = await Vehicle.findOne(
+    { owner: user, ...(vehicleId ? { _id: vehicleId } : { active: true }) },
+    { connector_type: 1 }
+  ).lean();
+  if (vehicleId && !car) throw new NotFoundError("Vehicle not found.");
   const until = await watch(user, station._id, car?.connector_type ?? []);
   res.status(201).json({ message: "You will hear when a port is free.", until });
 });

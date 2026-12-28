@@ -1,7 +1,7 @@
 import type { Types } from "mongoose";
 
 import { config } from "../config";
-import { deleteUser } from "../controllers/admin-controllers";
+import { deleteUser, updateUser } from "../controllers/admin-controllers";
 import { midtransNotification } from "../controllers/payment-controllers";
 import { deleteStation } from "../controllers/station/station-admin";
 import { getActiveTicketForStation } from "../controllers/station/charging/active-ticket";
@@ -13,11 +13,19 @@ import { startCharging } from "../controllers/station/charging/start-charging";
 import ChargingHistory from "../models/charging-history";
 import ChargingTicket from "../models/charging-ticket";
 import Payment from "../models/payment";
+import Station from "../models/station";
 import User from "../models/user";
 import { clearChargingProgressTimer } from "../realtime/charging-progress";
 import { sweepPayments } from "../services/payment/payments";
 import { createFakeMidtrans } from "./fake-midtrans";
-import { call, makeStation, makeUser, makeVehicle, useTestDatabase } from "./helpers";
+import {
+  afterNextRead,
+  call,
+  makeStation,
+  makeUser,
+  makeVehicle,
+  useTestDatabase,
+} from "./helpers";
 
 useTestDatabase();
 
@@ -154,6 +162,37 @@ describe("buying a ticket", () => {
     expect((await buy(user, station)).status).toBe(201);
   });
 
+  // Midtrans refuses a price of nothing, and there is nothing to pay.
+  it("asks nothing for a ticket that is free", async () => {
+    const { user, station } = await scene();
+    await Station.updateOne({ _id: station._id }, { $set: { "pricing.perKwh": 0 } });
+    const quote = { user, params: { stationId: station.id }, query: { ticketKwh: "20" } };
+    expect((await call(getTicketQuote, quote)).body).toMatchObject({
+      quote: { amountIdr: 0 },
+      payment: "SIMULATED",
+    });
+    const { status, body } = await buy(user, station);
+    expect(status).toBe(201);
+    expect(body.ticket.payment).toBeUndefined();
+    expect((await start(user, station)).status).toBe(200);
+    clearChargingProgressTimer(body.ticket.id);
+  });
+
+  // Whoever paid for it could neither use it nor find a page to cancel it on.
+  it("leaves no ticket for a station that is deleted in the same moment", async () => {
+    const { user, station } = await scene();
+    const admin = await makeUser();
+    const remove = () => call(deleteStation, { user: admin, body: { stationId: station.id } });
+    let removed: ReturnType<typeof remove> | undefined;
+    afterNextRead(Station, "findById", () => (removed = remove()));
+    await buy(user, station);
+    await (removed ?? remove());
+    jest.restoreAllMocks();
+
+    expect(await Station.exists({ _id: station._id })).toBeNull();
+    expect(await ChargingTicket.countDocuments({ status: { $ne: "CANCELLED" } })).toBe(0);
+  });
+
   it("is a simulation without a key", async () => {
     config.midtrans.serverKey = undefined;
     const { user, station } = await scene();
@@ -282,6 +321,56 @@ describe("a message from Midtrans", () => {
     expect((await paymentsOf(station))[0].status).toBe("PENDING");
   });
 
+  // It waited for ever, with a link that no longer worked.
+  it.each([
+    ["a card that was refused", { status: "deny" }],
+    ["a card that nobody ever looked at", { status: "capture", fraud: "challenge" }],
+  ])("lets go of the ticket when the time is over after %s", async (_what, change) => {
+    const { user, station } = await scene();
+    await buy(user, station);
+    const [payment] = await paymentsOf(station);
+    midtrans.set(orderOf(payment), change);
+    await later(40);
+    expect(await active(user, station)).toBeNull();
+    expect((await paymentsOf(station))[0].status).toBe("FAILED");
+
+    // Midtrans accepts it after all, and nobody says so.
+    midtrans.set(orderOf(payment), { status: "settlement", fraud: "accept" });
+    await later(90);
+    await sweepPayments();
+    expect(midtrans.calls("refund")).toHaveLength(1);
+    expect((await paymentsOf(station))[0].status).toBe("REFUNDED");
+  });
+
+  it("stops looking for a payment that failed after a day", async () => {
+    const { user, station } = await scene();
+    await buy(user, station);
+    await later(40);
+    await active(user, station);
+    const asked = midtrans.calls("status").length;
+    await later(24 * 60);
+    await sweepPayments();
+    expect(midtrans.calls("status")).toHaveLength(asked);
+  });
+
+  // Somebody did it by hand, in the dashboard of Midtrans.
+  it.each(["cancel", "refund"])("ends a paid ticket when the money went back by hand: %s", async (status) => {
+    const { user, station, order } = await paid();
+    midtrans.set(order, { status });
+    await notify(order);
+    expect((await paymentsOf(station))[0].status).toBe("REFUNDED");
+    expect(await ticketOf(user)).toMatchObject({ status: "CANCELLED" });
+    expect(midtrans.calls("refund")).toHaveLength(0);
+  });
+
+  it("leaves a ticket alone when only a part went back", async () => {
+    const { user, station, order } = await paid();
+    midtrans.set(order, { status: "partial_refund" });
+    await notify(order);
+    expect((await paymentsOf(station))[0].status).toBe("PAID");
+    expect(await ticketOf(user)).toMatchObject({ status: "PAID" });
+  });
+
   it.each(["expire", "cancel", "failure"])("ends the ticket with %s", async (status) => {
     const { user, station } = await scene();
     await buy(user, station);
@@ -399,6 +488,34 @@ describe("the money goes back", () => {
     expect(deleted.status).toBe(200);
     expect(refundOf(order)).toHaveLength(1);
     expect(await ChargingTicket.countDocuments({ status: { $ne: "CANCELLED" } })).toBe(0);
+  });
+
+  // They can neither use it nor cancel it.
+  it("when an admin suspends the account", async () => {
+    const { user, station, order } = await paid();
+    const admin = await makeUser();
+    const body = { status: "suspended" };
+    expect((await call(updateUser, { user: admin, params: { userId: user.id }, body })).status).toBe(200);
+    expect(refundOf(order)).toHaveLength(1);
+    expect((await paymentsOf(station))[0].status).toBe("REFUNDED");
+    expect(await ticketOf(user)).toMatchObject({ status: "CANCELLED" });
+  });
+
+  // Another account of Midtrans was filled in since. That is no reason to call it paid back.
+  it("not without Midtrans knowing the order", async () => {
+    const { user, station } = await paid();
+    midtrans.reset();
+    expect((await cancel(user, station)).body.refund).toBe("PENDING");
+    expect((await paymentsOf(station))[0].status).toBe("REFUND_DUE");
+  });
+
+  it("without keeping anybody waiting for a slow Midtrans", async () => {
+    const { user, station } = await paid();
+    midtrans.delay(12_000);
+    const from = Date.now();
+    expect((await cancel(user, station)).body.refund).toBe("PENDING");
+    expect(Date.now() - from).toBeLessThan(9000);
+    midtrans.delay(0);
   });
 
   it("when the account is deleted, and then the payment is nobody's", async () => {

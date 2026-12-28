@@ -189,8 +189,9 @@ const getStations = async (
         new HttpError("Fetching stations failed, please try again later.", 500, err),
       );
     }
-    // The same for everybody: nobody charges at one of these with this app.
-    setStationReadCacheHeaders(res, false);
+    // The same for everybody: nobody charges at one of these with this app. But the
+    // answer to somebody who is signed in can bring their cookie along.
+    setStationReadCacheHeaders(res, Boolean(req.user));
     return res.json({
       stations: near
         .slice(0, Math.floor(limit ?? near.length))

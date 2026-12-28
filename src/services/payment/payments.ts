@@ -22,6 +22,7 @@ const LATE_MS = 2 * MINUTE_MS;
 // Every page that is open asks for its ticket now and then.
 const ASK_AGAIN_MS = 3000;
 const MOST_PER_SWEEP = 20;
+const WATCH_FAILED_MS = 24 * 60 * MINUTE_MS;
 
 const orderOf = (id: Types.ObjectId) => `CF-${id}`;
 
@@ -164,8 +165,10 @@ const isPaid = (answer: MidtransStatus) =>
   ["settlement", "capture"].includes(answer.transaction_status ?? "") &&
   (answer.fraud_status ?? "accept").toLowerCase() === "accept";
 
+// Nothing was taken, or it went back before it was. That can also be done by hand there.
 const GONE = ["cancel", "expire", "failure"];
-const GIVEN_BACK = ["refund", "partial_refund", "chargeback", "partial_chargeback"];
+// Not when it was only a part: then somebody there decided what is fair.
+const GIVEN_BACK = ["refund", "chargeback"];
 
 /**
  * Asks Midtrans how a payment is going, and does what follows from it.
@@ -194,22 +197,21 @@ export const checkPayment = async (id: Types.ObjectId, { atOnce = false } = {}) 
   }
 
   const state = answer?.transaction_status ?? "";
-  if (!answer) {
-    if (Date.now() > payment.expiresAt.getTime() + LATE_MS) await endUnpaid(id);
-  } else if (isPaid(answer)) {
+  if (answer && isPaid(answer)) {
     // It was opened for this amount, so another one means that something is very wrong.
     if (Number(answer.gross_amount) !== payment.amountIdr) {
       logger.error({ payment: id }, "Another amount was paid than asked for");
     } else if (await settle(id, answer.payment_type)) {
       await payBack(id);
     }
-  } else if (GONE.includes(state)) {
+  } else if (GONE.includes(state) || GIVEN_BACK.includes(state)) {
     await endUnpaid(id);
-  } else if (GIVEN_BACK.includes(state)) {
     await markRefunded(id);
+  } else if (Date.now() > payment.expiresAt.getTime() + LATE_MS) {
+    // Until then anything can still turn into one of those, a refused card too: the page
+    // lets people try another.
+    await endUnpaid(id);
   }
-  // Anything else can still turn into one of those, a refused card too: the page lets
-  // people try another.
 };
 
 /** Looks at what somebody still has to pay at this station, before anything goes by it. */
@@ -237,11 +239,17 @@ export const payBack = async (id: Types.ObjectId): Promise<boolean> => {
   if (!payment) return false;
   try {
     const answer = await askStatus(orderOf(id));
-    const state = answer?.transaction_status ?? "";
+    // It did when this was paid. So the key is of another account now, or something is
+    // very wrong, and either way the money has not gone back.
+    if (!answer) throw new Error("Midtrans does not know this order any more");
+    const state = answer.transaction_status ?? "";
     if (state === "settlement") {
       await refundOrder(orderOf(id), `refund-${id}`, payment.refundReason ?? "");
     } else if (["capture", "authorize", "pending"].includes(state)) {
       await cancelOrder(orderOf(id));
+    }
+    if (state.startsWith("partial_")) {
+      throw new Error("A part has gone back already, so the rest has to be done by hand");
     }
     // Otherwise it has already gone back, or was never taken.
     await markRefunded(id);
@@ -265,6 +273,12 @@ export const sweepPayments = async (): Promise<void> => {
           // Somebody may still be paying the newest ones.
           { status: "PENDING", createdAt: notSince(2), checkedAt: notSince(2) },
           { status: "REFUND_DUE", checkedAt: notSince(5) },
+          // The time was up here, and there somebody was just in time.
+          {
+            status: "FAILED",
+            expiresAt: { $gt: new Date(Date.now() - WATCH_FAILED_MS) },
+            checkedAt: notSince(60),
+          },
         ],
       },
       { status: 1 }

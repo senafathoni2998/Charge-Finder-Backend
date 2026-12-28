@@ -258,8 +258,9 @@ const updateUser = async (req: Request<{ userId: string }>, res: Response, next:
   }
 
   // Save updated user to database
+  let due: mongoose.Types.ObjectId[];
   try {
-    await mongoose.connection.transaction(async (session) => {
+    due = await mongoose.connection.transaction(async (session) => {
       await user.save({ session });
       if (status === "suspended") {
         // They would keep ports from others, for somebody who cannot sign in.
@@ -268,7 +269,15 @@ const updateUser = async (req: Request<{ userId: string }>, res: Response, next:
           { status: "CANCELLED" },
           { session }
         );
+        // And they could neither use a ticket nor get their money back for it.
+        const tickets = await dropTickets(
+          { user: userId },
+          "The account is suspended.",
+          session
+        );
+        return tickets.due;
       }
+      return [];
     });
   } catch (err) {
     return next(
@@ -284,6 +293,7 @@ const updateUser = async (req: Request<{ userId: string }>, res: Response, next:
   if (typeof password === "string" || status === "suspended") {
     await forgetDevices(userId);
   }
+  for (const payment of due) await payBack(payment);
 
   // Clean up old profile image if it was replaced
   if (req.file && previousImagePath && previousImagePath !== nextImagePath) {

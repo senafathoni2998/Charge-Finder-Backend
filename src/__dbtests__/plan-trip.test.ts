@@ -10,6 +10,7 @@ import {
   makeRealStation,
   makeStation,
   makeUser,
+  makeVehicle,
   useTestDatabase,
 } from "./helpers";
 
@@ -38,6 +39,20 @@ const plan = async (over: Record<string, unknown> = {}) => {
   expect(status).toBe(200);
   return (body as { plan: TripPlan }).plan;
 };
+
+// They have driven since. The page asks for it, but not everybody comes by the page.
+it("does not start from a battery level of hours ago", async () => {
+  const user = await makeUser();
+  await stationAt(190);
+  const from = (hours: number) => new Date(Date.now() - hours * 3_600_000);
+  const planWith = async (hours: number) => {
+    const car = await makeVehicle(user._id, { batteryPercent: 90, lastBatteryUpdatedAt: from(hours) });
+    const body = { origin: place(0), destination: place(330), rangeKm: 300, vehicleId: car.id };
+    return (await call(planTripHandler, { user, body })).status;
+  };
+  expect(await planWith(2.9)).toBe(200);
+  expect(await planWith(3.1)).toBe(422);
+});
 
 // See plan-by-road.test.ts for how it is planned then.
 it("goes by the road when there is a server that knows it", async () => {

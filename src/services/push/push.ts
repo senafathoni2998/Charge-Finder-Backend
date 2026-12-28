@@ -4,6 +4,8 @@ import { config } from "../../config";
 import { logger } from "../../logger";
 import PushSubscription from "../../models/push-subscription";
 import StationWatch from "../../models/station-watch";
+import User from "../../models/user";
+import { DEMO_USER } from "../../startup/data/demo-data";
 import { isDuplicateKeyError } from "../../utils/duplicate-key";
 import type { Language } from "../../utils/language";
 import { publicKeyOf, sendTo, type PushDevice } from "./web-push";
@@ -11,6 +13,13 @@ import { publicKeyOf, sendTo, type PushDevice } from "./web-push";
 const MOST_DEVICES = 10;
 
 export const isPushOn = () => Boolean(config.push.privateKey);
+
+/**
+ * Whether this account can get notifications. Not the example one: everybody can sign in on
+ * that, and would go on hearing about the cars of others.
+ */
+export const canHear = async (user: string) =>
+  isPushOn() && !(await User.exists({ _id: user, email: DEMO_USER.email }));
 
 /** What a browser needs to let us, and nobody else, send it messages. */
 export const pushKey = () =>

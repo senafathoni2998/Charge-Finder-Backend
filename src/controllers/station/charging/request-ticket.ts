@@ -9,7 +9,7 @@ import User from "../../../models/user";
 import ChargingTicket from "../../../models/charging-ticket";
 import Vehicle from "../../../models/vehicle";
 import { buildChargingTicketPayload } from "../../../services/charging-ticket-service";
-import { isPaymentOn } from "../../../services/payment/midtrans";
+import { isPayable } from "../../../services/payment/midtrans";
 import {
   checkOpenPayments,
   dropTickets,
@@ -44,7 +44,12 @@ const sellTicket = async (request: TicketRequest, session: ClientSession) => {
   const { userId, stationId } = request;
   const connectorType = resolveConnectorType(request.connectorType);
 
-  const station = await Station.findById(stationId).session(session);
+  // Writes to it, so that deleting it at the same moment and this cannot both go through.
+  const station = await Station.findByIdAndUpdate(
+    stationId,
+    { $inc: { reservationSeq: 1 } },
+    { session }
+  );
   if (!station) {
     throw new HttpError("Station not found.", 404);
   }
@@ -125,7 +130,7 @@ const sellTicket = async (request: TicketRequest, session: ClientSession) => {
   // Left alone, the unused ticket came back once the new one was used up.
   await dropTickets(theirs, "", session);
 
-  const payment = isPaymentOn() ? new Types.ObjectId() : undefined;
+  const payment = isPayable(quoted.quote.amountIdr) ? new Types.ObjectId() : undefined;
   const [ticket] = await ChargingTicket.create(
     [
       {

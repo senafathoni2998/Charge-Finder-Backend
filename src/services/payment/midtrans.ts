@@ -19,6 +19,9 @@ export type MidtransStatus = {
 
 export const isPaymentOn = () => Boolean(config.midtrans.serverKey);
 
+/** Whether somebody has to pay this at Midtrans, which refuses an order for nothing. */
+export const isPayable = (amountIdr: number) => isPaymentOn() && amountIdr > 0;
+
 const ask = async <T>(url: string, body?: object): Promise<T & MidtransStatus> => {
   const res = await fetch(url, {
     method: body ? "POST" : "GET",

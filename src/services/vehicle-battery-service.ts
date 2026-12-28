@@ -53,6 +53,18 @@ export const calculateBatteryStatus = (percent: number): BatteryStatus => {
   return "CRITICAL";
 };
 
+// The same as in the app: by then most cars have been driven, or charged somewhere else.
+const RECENT_MS = 3 * 60 * 60_000;
+
+/** What is in the battery, if that is known and can still be true. */
+export const recentLevel = (vehicle: {
+  batteryPercent?: number | null;
+  lastBatteryUpdatedAt?: Date | null;
+}): number | undefined =>
+  Date.now() - Number(vehicle.lastBatteryUpdatedAt ?? Date.now()) <= RECENT_MS
+    ? (vehicle.batteryPercent ?? undefined)
+    : undefined;
+
 /** What a car's record says once its driver, or a charge, says what is in the battery. */
 export const batteryLevel = (value: number) => {
   const batteryPercent = clampBatteryPercent(value);

@@ -4,13 +4,14 @@ import { UnauthorizedError, ValidationError } from "../errors";
 import { asyncHandler } from "../middleware/async-handler";
 import HttpError from "../models/http-error";
 import PushSubscription from "../models/push-subscription";
-import { isPushOn, pushKey, rememberDevice } from "../services/push/push";
+import { canHear, pushKey, rememberDevice } from "../services/push/push";
 import { encrypt, isPushService } from "../services/push/web-push";
 import { languageOf } from "../utils/language";
 
-/** Which key our messages are signed with, or null while this server sends none. */
-const getPushKey = asyncHandler(async (_req, res) => {
-  res.status(200).json({ key: pushKey() });
+/** Which key our messages are signed with, or null when this account gets none. */
+const getPushKey = asyncHandler(async (req, res) => {
+  if (!req.user) throw new UnauthorizedError("Authentication required.");
+  res.status(200).json({ key: (await canHear(req.user.id)) ? pushKey() : null });
 });
 
 /**
@@ -21,7 +22,7 @@ const getPushKey = asyncHandler(async (_req, res) => {
  */
 const saveDevice = asyncHandler(async (req, res) => {
   if (!req.user) throw new UnauthorizedError("Authentication required.");
-  if (!isPushOn()) {
+  if (!(await canHear(req.user.id))) {
     throw new HttpError("Notifications aren't available yet.", 503);
   }
   const { endpoint, keys } = req.body;

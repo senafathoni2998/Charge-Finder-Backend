@@ -185,7 +185,7 @@ router
   .route("/:stationId/watch")
   .all(idField("stationId"))
   .get(stationControllers.getWatch)
-  .post(stationControllers.watchStation)
+  .post(idField("vehicleId").optional(), stationControllers.watchStation)
   .delete(stationControllers.unwatchStation);
 
 // --- Station check-ins ---

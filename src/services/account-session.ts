@@ -34,6 +34,32 @@ const NOT_CHECKED: AccountCheck = {
 const stampOf = (passwordChangedAt?: Date | null) =>
   passwordChangedAt ? passwordChangedAt.getTime() : 0;
 
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+
+/** How long somebody can stay away without having to sign in again. */
+const maxAgeFor = (role: SessionUser["role"]) =>
+  role === "admin" ? DAY_MS : 30 * DAY_MS;
+
+const extend = (session: Partial<SessionData>, role: SessionUser["role"]) => {
+  if (!session.cookie) return;
+  session.extendedAt = Date.now();
+  session.cookie.maxAge = maxAgeFor(role);
+};
+
+/**
+ * Starts the time of a session over while somebody uses it, once an hour.
+ *
+ * Not with every answer, as the session library can do by itself. An answer that took a
+ * while would put the cookie of a session back that has ended meanwhile.
+ */
+const keepGoing = (session: Partial<SessionData>, role: SessionUser["role"]) => {
+  const isOld = Date.now() - (session.extendedAt ?? 0) >= HOUR_MS;
+  // They became an admin, or are no longer one.
+  const isOther = session.cookie?.originalMaxAge !== maxAgeFor(role);
+  if (isOld || isOther) extend(session, role);
+};
+
 /**
  * Decides whether a session still speaks for an account, by asking the database.
  *
@@ -82,17 +108,10 @@ export const checkAccount = async (
 
   // Role comes from the database, not the login-time snapshot, so a demotion
   // applies to the very next request.
-  return {
-    ok: true,
-    user: { ...sessionUser, role: account.role ?? sessionUser.role },
-  };
+  const role = account.role ?? sessionUser.role;
+  keepGoing(session, role);
+  return { ok: true, user: { ...sessionUser, role } };
 };
-
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-/** How long somebody can stay away without having to sign in again. */
-const maxAgeFor = (role: SessionUser["role"]) =>
-  role === "admin" ? DAY_MS : 30 * DAY_MS;
 
 type SignedInAccount = {
   id: string;
@@ -112,7 +131,7 @@ export const startSession = async (
 
   const role = account.role ?? "user";
   req.session.user = { id: account.id, username: account.name, role };
-  req.session.cookie.maxAge = maxAgeFor(role);
+  extend(req.session, role);
   req.session.passwordStamp = stampOf(account.passwordChangedAt);
 
   await new Promise<void>((resolve, reject) => {

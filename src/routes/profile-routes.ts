@@ -20,6 +20,7 @@ const passwordRateLimit = createRateLimitMiddleware({
   max: config.rateLimit.signupMax,
   keyPrefix: "password",
   failClosed: true,
+  together: true,
   identityFrom: (req) => req.user?.id,
 });
 

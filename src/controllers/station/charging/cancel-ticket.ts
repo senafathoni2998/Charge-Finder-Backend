@@ -5,6 +5,8 @@ import mongoose from "mongoose";
 import HttpError, { toHttpError } from "../../../models/http-error";
 import { dropTickets, payBack } from "../../../services/payment/payments";
 
+const ANSWER_WITHIN_MS = 8000;
+
 /**
  * Gives up a ticket that has not been used
  *
@@ -46,10 +48,13 @@ const cancelTicket = async (
     return next(toHttpError(err, "Cancelling the ticket failed, please try again."));
   }
 
-  let refund: "DONE" | "PENDING" | null = null;
-  for (const payment of due) {
-    refund = (await payBack(payment)) ? "DONE" : "PENDING";
-  }
+  // The ticket is gone either way. This goes on, and says how it went when that is soon.
+  const paidBack = Promise.all(due.map(payBack));
+  const tooLate = new Promise<false[]>((resolve) => {
+    setTimeout(() => resolve([false]), ANSWER_WITHIN_MS).unref();
+  });
+  const done = (await Promise.race([paidBack, tooLate])).every(Boolean);
+  const refund = due.length ? (done ? "DONE" : "PENDING") : null;
   res.status(200).json({ message: "Ticket cancelled.", refund });
 };
 

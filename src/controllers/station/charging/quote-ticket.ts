@@ -3,7 +3,7 @@ import { validationResult } from "express-validator";
 
 import HttpError, { toHttpError } from "../../../models/http-error";
 import Station from "../../../models/station";
-import { isPaymentOn } from "../../../services/payment/midtrans";
+import { isPayable } from "../../../services/payment/midtrans";
 import { quoteTicketAmount } from "../../../services/payment/pricing";
 import { onlyAtSamples } from "../../../services/real-stations";
 import { quoteRefusal } from "./shared";
@@ -58,7 +58,7 @@ const getTicketQuote = async (
 
   res.status(200).json({
     quote: result.quote,
-    payment: isPaymentOn() ? "MIDTRANS" : "SIMULATED",
+    payment: isPayable(result.quote.amountIdr) ? "MIDTRANS" : "SIMULATED",
   });
 };
 

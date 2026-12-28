@@ -9,5 +9,7 @@ declare module "express-session" {
     };
     // Which password this session was started with. See services/account-session.
     passwordStamp?: number;
+    // When its time last started over.
+    extendedAt?: number;
   }
 }

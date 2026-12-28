@@ -184,6 +184,8 @@ describe("startSession", () => {
     const { req, fresh } = request();
     await startSession(req, { id: "u1", name: "Budi", role });
     expect(fresh.cookie).toEqual({ maxAge: days * 24 * 60 * 60 * 1000 });
+    // Nothing to extend for the next hour.
+    expect(Date.now() - (fresh.extendedAt as number)).toBeLessThan(5000);
   });
 
   it("makes a session that checkAccount accepts, also for a password never changed", async () => {

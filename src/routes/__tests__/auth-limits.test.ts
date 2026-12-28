@@ -76,7 +76,8 @@ beforeAll(async () => {
     req.user = req.session.user;
     next();
   });
-  app.use("/profile", require("../profile-routes"));
+  // Where app.ts has it. An address that the limiter does not know counts differently.
+  app.use("/api/profile", require("../profile-routes"));
   server = app.listen(0);
   await new Promise((resolve) => server.once("listening", resolve));
 });
@@ -394,7 +395,7 @@ describe("changing a password", () => {
   const change = (signedInAs: string, passwordStamp: number) =>
     send(
       "PATCH",
-      "/profile/update-password",
+      "/api/profile/update-password",
       { userId: signedInAs, currentPassword: PASSWORD, newPassword: "rahasia2" },
       { from: HOME, signedInAs, passwordStamp },
     );
@@ -414,7 +415,7 @@ describe("changing a password", () => {
   // Both ask for the password, so together they would be twice as many guesses.
   it("shares its count with changing the address", async () => {
     const changeEmail = (body: object) =>
-      send("PATCH", "/profile/update-email", body, { from: HOME, signedInAs: "account-3" });
+      send("PATCH", "/api/profile/update-email", body, { from: HOME, signedInAs: "account-3" });
     const right = { email: "new@example.test", currentPassword: PASSWORD };
     expect(await changeEmail(right)).toBe(200);
     expect(await changeEmail({ ...right, email: "no address" })).toBe(422);

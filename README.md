@@ -14,7 +14,7 @@ The frontend authenticates against this API using session cookies and subscribes
 ## Features
 
 **Auth & accounts**
-- Session-cookie authentication over Redis (`connect-redis`), with session regeneration on login/signup to prevent fixation. A session ends 30 days after it was last used, that of an admin after one day, and all of them when the password changes.
+- Session-cookie authentication over Redis (`connect-redis`), with session regeneration on login/signup to prevent fixation. A session ends 30 days after it was last used (counted by the hour), that of an admin after one day, and all of them when the password changes.
 - Passwords hashed with bcrypt (12 salt rounds). A JWT is also issued on login/signup for the client to hold, though server-side authorization is session-based.
 - Role-based access (`user` / `admin`), with a dedicated admin-only signup and user-management surface.
 - Multipart profile-image upload with MIME/size validation; replaced images are cleaned up on disk.
@@ -197,9 +197,9 @@ node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 |---|---|---|---|
 | `MIDTRANS_SERVER_KEY` | No | The server key of a [Midtrans](https://dashboard.sandbox.midtrans.com) sandbox account, under Settings, Access Keys. Without it paying for a ticket is a simulation | (empty) |
 
-> With a key, somebody who buys a ticket is sent to a page of Midtrans, and the ticket works once it is paid. No real money moves: the app only talks to the sandbox, and there is no setting for the real thing. It needs `APP_URL` as well. In the Midtrans dashboard, set the *Payment Notification URL* to `https://<this server>/api/payments/midtrans`. Without that it still works, but slower: the server also asks by itself, when somebody comes back from paying and every five minutes.
+> With a key, somebody who buys a ticket is sent to a page of Midtrans, and the ticket works once it is paid. No real money moves: the app only talks to the sandbox, and there is no setting for the real thing. It needs `APP_URL` as well. In the Midtrans dashboard, set the *Payment Notification URL* to `https://<this server>/api/payments/midtrans`, and the *Finish*, *Unfinished* and *Error Redirect URL* to the address of the app. Set the key only once the app that people use can pay: an older one buys a ticket and then cannot use it. Without that it still works, but slower: the server also asks by itself, when somebody comes back from paying and every five minutes.
 >
-> The money goes back when a paid ticket is cancelled before use, or its station is deleted. A charge that is stopped halfway still costs the ticket.
+> The money goes back when a paid ticket is cancelled before use, its station is deleted, or the account is suspended or deleted. A charge that is stopped halfway still costs the ticket.
 
 **Notifications (optional)**
 
@@ -207,7 +207,7 @@ node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 |---|---|---|---|
 | `VAPID_PRIVATE_KEY` | No | Lets this server send notifications to browsers, also while the app is closed there. Make one with `openssl rand -base64 32 \| tr '+/' '-_' \| tr -d '='`, and keep it: with another one nobody gets anything until they ask again. Without it there are none | (empty) |
 
-> Used when a charge is done or reaches the level that somebody asked for, and when a port gets free at a sample station that was full. It needs `APP_URL` as well, to say who sends them. On an iPhone they only work when the app is on the home screen.
+> Used when a charge is done or reaches the level that somebody asked for, and when a port gets free at a sample station that was full. It needs `APP_URL` as well, to say who sends them. On an iPhone they only work when the app is on the home screen. The example account gets none, because everybody can sign in on it.
 
 **Distances by road (optional)**
 

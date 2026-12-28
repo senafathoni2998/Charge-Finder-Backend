@@ -15,6 +15,7 @@ export const createFakeMidtrans = () => {
   const orders = new Map<string, Order>();
   let calls: { what: string; order: string; key?: string; body?: any }[] = [];
   let refuse: number | null = null;
+  let delay = 0;
 
   const answerFor = (id: string, order: Order) => ({
     status_code: ["settlement", "capture"].includes(order.status) ? "200" : "201",
@@ -67,8 +68,10 @@ export const createFakeMidtrans = () => {
         body,
       });
       const [status, answer] = reply(path, body);
-      res.writeHead(status, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(answer));
+      setTimeout(() => {
+        res.writeHead(status, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(answer));
+      }, delay);
     });
   });
 
@@ -85,6 +88,11 @@ export const createFakeMidtrans = () => {
       orders.clear();
       calls = [];
       refuse = null;
+      delay = 0;
+    },
+    /** Every answer from now on takes this long, in milliseconds. */
+    delay: (ms: number) => {
+      delay = ms;
     },
     /** Somebody does something on the page of Midtrans. */
     set: (id: string, change: Partial<Order>) => {

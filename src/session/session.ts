@@ -17,9 +17,6 @@ const withSession = session({
   secret: config.sessionSecret,
   resave: false,
   saveUninitialized: false,
-  // Everything that somebody does starts their time over. See account-session.ts for how
-  // long that is.
-  rolling: true,
   proxy: config.isProduction,
   cookie: {
     httpOnly: true,
@@ -33,6 +30,7 @@ const withSession = session({
     // it is gated on the same flag: over plain-HTTP local dev, Lax is both correct
     // and same-site anyway.
     sameSite: config.isProduction ? "none" : "lax",
+    // Only until account-session.ts says how long it really is.
     maxAge: 1000 * 60 * 60 * 24,
   },
 });

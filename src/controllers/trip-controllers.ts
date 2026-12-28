@@ -9,6 +9,7 @@ import Trip from "../models/trip";
 import { haversineKm, isValidLatLng, type LatLng } from "../utils/geo";
 import { planByRoad } from "../services/plan-by-road";
 import { realStations } from "../services/real-stations";
+import { recentLevel } from "../services/vehicle-battery-service";
 import {
   deriveRangeKm,
   TRIP_DEFAULTS,
@@ -124,10 +125,10 @@ const resolvePlanInputs = async (
   }
 
   // Full is only assumed when no car was chosen. A car whose level nobody knows could
-  // be nearly empty.
+  // be nearly empty, and so could one that was full this morning.
   const startBatteryPercent =
     asNumber(body.startBatteryPercent) ??
-    asNumber(vehicle ? vehicle.batteryPercent : 100);
+    asNumber(vehicle ? recentLevel(vehicle) : 100);
   if (startBatteryPercent === undefined) {
     return {
       error: new HttpError(

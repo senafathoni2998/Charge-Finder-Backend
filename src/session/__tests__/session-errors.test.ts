@@ -26,6 +26,14 @@ const mockRedis = {
 };
 jest.mock("../redis", () => ({ __esModule: true, default: mockRedis }));
 
+// What the database says about the account.
+const mockAccount = { role: "user" };
+jest.mock("../../models/user", () => ({
+  __esModule: true,
+  default: { findById: () => ({ select: () => ({ lean: async () => mockAccount }) }) },
+}));
+
+import { checkAccount } from "../../services/account-session";
 import sessionMiddleware from "../session";
 
 // More than a connection takes at once, so that there is something left to cut off.
@@ -47,6 +55,9 @@ beforeAll(async () => {
   app.get("/sign-in", (req, res) => {
     req.session.user = { id: "1", username: "Budi", role: "user" };
     res.json({});
+  });
+  app.get("/page", async (req, res) => {
+    res.json(await checkAccount(req.session));
   });
   app.get("/map", (req, res) => {
     res.json({ signedIn: Boolean(req.session?.user), map: MAP });
@@ -91,12 +102,43 @@ describe("the map, for somebody who is signed in", () => {
 });
 
 describe("how long somebody stays signed in", () => {
+  const HOUR = 60 * 60 * 1000;
+  const from = Date.now();
+  let clock: jest.SpyInstance;
+  const after = (hours: number) => clock.mockReturnValue(from + hours * HOUR);
+  /** For how many days the cookie is good that this answer brings, or null without one. */
+  const daysLeft = async () => {
+    const [set] = (await ask("/page")).response.headers.getSetCookie();
+    const until = /^sid=.+; Expires=([^;]+)/.exec(set ?? "")?.[1];
+    return until ? Math.round((Date.parse(until) - Date.now()) / (24 * HOUR)) : null;
+  };
+  beforeEach(() => {
+    clock = jest.spyOn(Date, "now");
+  });
+  afterEach(() => clock.mockRestore());
+
   // It ended a day after signing in, also for somebody who was in the middle of something.
-  it("starts over with everything they do", async () => {
-    const { response } = await ask("/map");
-    expect(response.headers.getSetCookie()).toEqual([
-      expect.stringMatching(/^sid=.+; Expires=/),
-    ]);
+  // Not with every answer: a slow one could bring back a session that has ended since.
+  it("starts over once an hour while they use the app", async () => {
+    after(1);
+    expect(await daysLeft()).toBe(30);
+    expect(await daysLeft()).toBeNull();
+    after(1.9);
+    expect(await daysLeft()).toBeNull();
+    after(2.1);
+    expect(await daysLeft()).toBe(30);
+  });
+
+  // Whoever finds the phone of an admin gets everybody's accounts with it.
+  it("is a day for an admin, also for one who became that after signing in", async () => {
+    after(2.2);
+    expect(await daysLeft()).toBeNull();
+    mockAccount.role = "admin";
+    expect(await daysLeft()).toBe(1);
+    expect(await daysLeft()).toBeNull();
+    after(2.3);
+    mockAccount.role = "user";
+    expect(await daysLeft()).toBe(30);
   });
 
   // A cookie would keep every cache on the way from holding on to the map.

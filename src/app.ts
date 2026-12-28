@@ -266,7 +266,6 @@ const start = async () => {
   // process. Until this ran, a restart left every in-flight session
   // IN_PROGRESS forever with its connector port still reserved.
   await sweepCharging();
-  await sweepPayments();
   // ...and again on a schedule, so a session stranded *during* uptime (a
   // failed tick, a lost timer) is also released rather than waiting for the
   // next deploy.
@@ -280,6 +279,8 @@ const start = async () => {
 
   server.listen(config.port, () => {
     logger.info(`Server is running on port ${config.port}`);
+    // Not before: Midtrans can be slow, and nobody needs it to look at the map.
+    void sweepPayments();
   });
 
   const shutdown = createShutdownHandler({

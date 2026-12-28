@@ -29,8 +29,12 @@ const mayAsk = () => {
 /** The road past these points, as an encoded polyline, and each part of it. */
 export type Road = { legs: RoadLeg[]; line: string };
 
+// From the place that was asked about to the road that it starts on.
+const MOST_METRES_OFF = 2000;
+
 type Answer = {
   code?: string;
+  waypoints?: { distance?: unknown }[];
   routes?: { legs?: { distance?: unknown; duration?: unknown }[]; geometry?: unknown }[];
 };
 
@@ -40,7 +44,12 @@ const readRoad = (answer: Answer, parts: number): Road | null => {
     km: Number(distance) / 1000,
     hours: Number(duration) / 3600,
   }));
-  return typeof route?.geometry === "string" &&
+  // Otherwise it begins somewhere else, and nobody says how far that still is.
+  const isNear = (answer?.waypoints ?? []).every(
+    ({ distance }) => !(Number(distance) > MOST_METRES_OFF)
+  );
+  return isNear &&
+    typeof route?.geometry === "string" &&
     legs.length === parts &&
     legs.every(({ km, hours }) => km >= 0 && hours >= 0)
     ? { legs, line: route.geometry }
