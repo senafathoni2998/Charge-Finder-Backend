@@ -6,6 +6,7 @@ import { isDuplicateKeyError } from "../utils/duplicate-key";
 import { haversineKm } from "../utils/geo";
 import { logger } from "../logger";
 import {
+  CHECK_IN_OUTCOMES,
   MIN_CONFIDENT_SAMPLES,
   TRUST_WINDOW_MS,
   computeTrust,
@@ -104,6 +105,56 @@ export const saveCheckIn = async (
   return {
     checkIn: result.value,
     created: !result.lastErrorObject?.updatedExisting,
+  };
+};
+
+const RECENT_DAYS = 7;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const LATEST_REPORTS = 5;
+
+/**
+ * What drivers found at a station in the last week, for everybody to read.
+ *
+ * Everybody counts once, with their latest report, the same as in the trust score.
+ * Who it was, where they stood and what they wrote stay out: nobody told them that
+ * others would read it.
+ */
+export const recentReports = async (
+  stationId: string,
+  now: Date = new Date(),
+) => {
+  const reports = await StationCheckIn.find(
+    {
+      station: stationId,
+      createdAt: { $gte: new Date(now.getTime() - RECENT_DAYS * DAY_MS) },
+    },
+    { user: 1, outcome: 1, connectorType: 1, createdAt: 1 },
+  )
+    .sort({ createdAt: -1 })
+    .lean();
+
+  const seen = new Set<string>();
+  const latest = reports.filter(({ user }) => {
+    const person = String(user);
+    return !seen.has(person) && seen.add(person);
+  });
+
+  return {
+    days: RECENT_DAYS,
+    people: latest.length,
+    outcomes: Object.fromEntries(
+      CHECK_IN_OUTCOMES.map((outcome) => [
+        outcome,
+        latest.filter((report) => report.outcome === outcome).length,
+      ]),
+    ) as Record<CheckInOutcome, number>,
+    latest: latest
+      .slice(0, LATEST_REPORTS)
+      .map(({ outcome, connectorType, createdAt }) => ({
+        outcome,
+        connectorType: connectorType ?? null,
+        createdAt,
+      })),
   };
 };
 

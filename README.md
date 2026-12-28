@@ -255,6 +255,7 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 | GET | `/api/stations` | public | List stations; with `lat`+`lng` uses proximity sort + `distanceKm`; adds `isChargingHere` when a session is present |
 | GET | `/api/stations/:stationId` | public | Station detail (cached); session-aware |
 | GET | `/api/stations/:stationId/reviews` | public | Paginated reviews + summary (`limit`, `offset`) |
+| GET | `/api/stations/:stationId/check-ins` | public | What drivers found in the last 7 days: everybody once, without names, places or notes |
 | POST | `/api/stations/add-station` | admin | Create a station |
 | PATCH | `/api/stations/update-station` | admin | Update a station |
 | DELETE | `/api/stations/delete-station` | admin | Delete a station |

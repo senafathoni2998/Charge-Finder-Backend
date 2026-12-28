@@ -7,6 +7,7 @@ import Station from "../../models/station";
 import { invalidateStation } from "../../services/station-cache";
 import {
   isWithinCheckInRange,
+  recentReports,
   recomputeStationTrust,
   saveCheckIn,
 } from "../../services/station-check-in-service";
@@ -112,4 +113,27 @@ const createStationCheckIn = async (
   });
 };
 
-export { createStationCheckIn };
+/** What drivers found here in the last week. Public, like the reviews. */
+const listStationCheckIns = async (
+  req: Request<{ stationId: string }>,
+  res: Response,
+  next: NextFunction,
+) => {
+  const { stationId } = req.params;
+  if (!mongoose.Types.ObjectId.isValid(stationId)) {
+    return next(new HttpError("Invalid station id.", 422));
+  }
+
+  try {
+    if (!(await Station.exists({ _id: stationId }))) {
+      return next(new HttpError("Station not found.", 404));
+    }
+    res.status(200).json(await recentReports(stationId));
+  } catch (err) {
+    return next(
+      new HttpError("Fetching reports failed, please try again later.", 500),
+    );
+  }
+};
+
+export { createStationCheckIn, listStationCheckIns };

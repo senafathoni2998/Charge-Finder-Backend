@@ -29,6 +29,7 @@ import {
   getStationById,
   getStationAvailability,
   getStations,
+  listStationCheckIns,
   listStationReviews,
 } from "./controllers/station-controllers";
 import { ensureAdminUser } from "./startup/ensure-admin";
@@ -207,6 +208,8 @@ app.get("/api/stations/:stationId/availability", getStationAvailability);
 app.get("/api/stations/:stationId", optionalAuthMiddleware, getStationById);
 // Public reviews list for a station (no login required).
 app.get("/api/stations/:stationId/reviews", listStationReviews);
+// And what drivers found there lately.
+app.get("/api/stations/:stationId/check-ins", listStationCheckIns);
 
 // Protect everything below
 app.use(authMiddleware);

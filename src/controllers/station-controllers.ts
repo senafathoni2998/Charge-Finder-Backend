@@ -24,4 +24,7 @@ export {
   deleteMyStationReview,
   adminDeleteStationReview,
 } from "./station/station-reviews";
-export { createStationCheckIn } from "./station/station-check-ins";
+export {
+  createStationCheckIn,
+  listStationCheckIns,
+} from "./station/station-check-ins";
