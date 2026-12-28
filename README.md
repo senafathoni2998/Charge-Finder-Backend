@@ -379,6 +379,7 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 | GET | `/api/profile/` | auth | Current user's profile (password excluded) |
 | GET | `/api/profile/charging-history` | auth | Caller's charging sessions from the last 3 days. With `from` and `to` (ISO times, at most 32 days, `to` not included): the latest 100 that ended in that time, and `total` of all of them: `sessions`, `deliveredKwh`, `amountIdr`, and `unpriced`, the number of sessions from before prices were kept |
 | PATCH | `/api/profile/update-password` | auth | Change password after verifying the current one |
+| PATCH | `/api/profile/update-email` | auth | Change the address to sign in with (`email`, `currentPassword`). Shares its limit with the one above |
 | PATCH | `/api/profile/update-profile` | auth | Update name/region/image (multipart) |
 
 ### Admin — `/api/admin`

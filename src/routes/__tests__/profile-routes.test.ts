@@ -11,6 +11,7 @@ jest.mock("../../middleware/fileUpload", () => ({
 jest.mock("../../controllers/profile-controllers", () => ({
   getProfile: jest.fn(),
   getChargingHistory: jest.fn(),
+  emailUpdate: jest.fn(),
   passwordUpdate: jest.fn(),
   profileUpdate: jest.fn(),
 }));
@@ -115,9 +116,9 @@ describe("profile-routes", () => {
   });
 
   describe("total route count", () => {
-    it("has exactly 4 routes", () => {
+    it("has exactly 5 routes", () => {
       const routeCount = profileRoutes.stack.filter((layer: any) => layer.route).length;
-      expect(routeCount).toBe(4);
+      expect(routeCount).toBe(5);
     });
   });
 });

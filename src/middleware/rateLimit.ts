@@ -123,6 +123,7 @@ export const API_ADDRESSES: ReadonlySet<string> = new Set([
   "/api/places/search",
   "/api/profile",
   "/api/profile/charging-history",
+  "/api/profile/update-email",
   "/api/profile/update-password",
   "/api/profile/update-profile",
   "/api/push/key",

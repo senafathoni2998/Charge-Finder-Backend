@@ -8,6 +8,8 @@ import {
   fetchChargingHistoryForUser,
 } from "../services/charging-history-service";
 import { forgetDevices } from "../services/push/push";
+import { DEMO_USER } from "../startup/data/demo-data";
+import { isDuplicateKeyError } from "../utils/duplicate-key";
 import {
   deletePublicImageFile,
   getPublicImagePathFromFile,
@@ -182,6 +184,56 @@ const passwordUpdate = async (
 };
 
 /**
+ * Changes the address that an account signs in with
+ *
+ * @purpose Endpoint for users to change their email address
+ * @security Needs the current password. A link for a new password that was sent to the old
+ *   address stops working
+ * @body email, currentPassword
+ * @returns JSON response with the address the way it is kept
+ * @note Nobody checks that it can be read, the same as when signing up
+ */
+const emailUpdate = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  if (!validationResult(req).isEmpty()) {
+    return next(
+      new HttpError("Invalid inputs passed, please check your data.", 422)
+    );
+  }
+  const userId = req.session?.user?.id;
+  if (!userId) {
+    return next(new HttpError("Not authenticated.", 401));
+  }
+  const { email, currentPassword } = req.body;
+
+  try {
+    const user = await User.findById(userId);
+    if (!user) {
+      throw new HttpError("User not found.", 404);
+    }
+    if (!(await bcrypt.compare(currentPassword, user.password))) {
+      throw new HttpError("Current password is incorrect.", 401);
+    }
+    if (user.email === DEMO_USER.email) {
+      throw new HttpError("The example account keeps its address.", 403);
+    }
+    user.email = email;
+    await user.save();
+  } catch (err) {
+    return next(
+      isDuplicateKeyError(err)
+        ? new HttpError("Email is already in use.", 422)
+        : toHttpError(err, "Updating the email failed, please try again.")
+    );
+  }
+
+  res.status(200).json({ message: "Email updated successfully!", email });
+};
+
+/**
  * Updates user profile information (name, region, image)
  * 
  * @purpose Endpoint for users to update their profile details
@@ -342,6 +394,7 @@ const getChargingHistory = async (
 };
 
 export {
+  emailUpdate,
   passwordUpdate,
   profileUpdate,
   getProfile,
