@@ -13,6 +13,7 @@ import {
 import { isDuplicateKeyError } from "../utils/duplicate-key";
 import { getPublicImagePathFromFile } from "../utils/image-paths";
 import { languageOf } from "../utils/language";
+import { isPassword } from "../utils/password";
 import { config } from "../config";
 
 const jwt = require("jsonwebtoken");
@@ -225,7 +226,8 @@ const answerSignedIn = async (
  *
  * @purpose Public endpoint for existing users to log into their account
  * @validates Verifies email format and password through express-validator
- * @security Compares provided password with hashed password using bcrypt
+ * @security Compares provided password with hashed password using bcrypt. Answers the same,
+ *   and as fast, whether the password is wrong or there is no such account
  * @authentication Generates JWT token and regenerates session on successful login
  * @body email, password
  * @returns JSON response with user details and JWT token (password excluded)
@@ -253,18 +255,11 @@ const login = async (req: Request, res: Response, next: NextFunction) => {
     return next(error);
   }
 
-  //* If user is not found or password does not match, forward a 401 error
-  if (!identifiedUser) {
-    return next(
-      new HttpError("Invalid credentials, could not log you in.", 401),
-    );
-  }
-
   // Compare the provided password with the hashed password stored in the database
   let isValidPassword = false;
   try {
-    // bcrypt.compare returns true if the password matches, false otherwise
-    isValidPassword = await bcrypt.compare(password, identifiedUser.password);
+    // Without an account as well. Refusing that at once told who has one.
+    isValidPassword = await isPassword(password, identifiedUser?.password);
   } catch (err) {
     // If an error occurs during password comparison, forward a 500 error
     const error = new HttpError(
@@ -274,8 +269,8 @@ const login = async (req: Request, res: Response, next: NextFunction) => {
     return next(error);
   }
 
-  // If password does not match, forward a 401 error (unauthorized)
-  if (!isValidPassword) {
+  // If user is not found or password does not match, forward a 401 error (unauthorized)
+  if (!identifiedUser || !isValidPassword) {
     return next(
       new HttpError("Invalid credentials, could not log you in.", 401),
     );

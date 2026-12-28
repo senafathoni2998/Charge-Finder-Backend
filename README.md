@@ -175,7 +175,7 @@ node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 | `RATE_LIMIT_WINDOW_MS` | No | General rate-limit window (ms) | `60000` |
 | `RATE_LIMIT_MAX` | No | General max requests per window per route | `60` |
 | `SIGNUP_RATE_LIMIT_WINDOW_MS` | No | Window (ms) for signups, login attempts, password changes and links for a new password | `3600000` |
-| `SIGNUP_RATE_LIMIT_MAX` | No | Max signups per IP address, wrong passwords per account from one address, and password changes per account, per window. From all addresses together an account gets 20 times as many wrong passwords. Also the links for a new password per email address; one IP address can ask for 4 times as many | `5` |
+| `SIGNUP_RATE_LIMIT_MAX` | No | Max signups per IP address, wrong passwords per account from one address, and password changes per account, per window. From all addresses together an account gets 20 times as many wrong passwords, and so does one IP address for all accounts together. Also the links for a new password per email address; one IP address can ask for 4 times as many | `5` |
 | `TRUST_PROXY_HOPS` | No | How many proxies stand between the visitors and this server. The limits count by the address that follows from it | `1` |
 
 **Place search** (used to plan trips and to add stations)

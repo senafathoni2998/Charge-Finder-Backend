@@ -39,12 +39,25 @@ export const loginAccountRateLimit = createRateLimitMiddleware({
   countOnly: wrongPassword,
 });
 
+// One address for all accounts together, or somebody with a list of accounts gets a few
+// guesses at each of them. Everybody on the same mobile network can share one address, so
+// this allows more, and whoever gets in is not counted.
+export const loginAddressRateLimit = createRateLimitMiddleware({
+  windowMs: config.rateLimit.signupWindowMs,
+  max: 20 * config.rateLimit.signupMax,
+  keyPrefix: "login-address",
+  failClosed: true,
+  identityFrom: addressOf,
+  countOnly: wrongPassword,
+});
+
 /**
  * Lets an account start over, for when it has a new password. The guesses were at the old
  * one, and would keep its owner out until the window has passed.
  *
  * Another address that guessed too often still has to wait, because nothing knows which
- * those were.
+ * those were. So does an address that guessed too often at all accounts together, or
+ * somebody could start over with an account of their own.
  */
 export const forgetWrongPasswords = async (email: string, req: Request) => {
   await loginRateLimit.forget(withAddress(email, req));

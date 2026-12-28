@@ -48,6 +48,7 @@ jest.mock("../../middleware/fileUpload", () => ({
 }));
 
 import { config } from "../../config";
+import { forgetWrongPasswords } from "../../middleware/loginRateLimit";
 
 const LIMIT = config.rateLimit.signupMax;
 const HOME = "198.51.100.1";
@@ -273,8 +274,39 @@ describe("signing in", () => {
     expect(await guess(`${DRIVER}.lain@gmail.com`, "192.0.2.200")).toBe(401);
   });
 
+  // Every account has guesses of its own, so a list of accounts went on for ever.
+  it("allows one address as many for all accounts together", async () => {
+    for (let i = 0; i < 20 * LIMIT; i += 1) {
+      const body = { email: `orang${i}@example.com`, password: "tebakan" };
+      // Nor does it help to be signed in while guessing.
+      expect(await post("/login", body, { from: CAFE, signedInAs: `account-${i}` })).toBe(401);
+    }
+
+    expect(await guess("lain@example.com", CAFE)).toBe(429);
+    // Or a list of accounts fills Redis with a count for each of them.
+    expect([...mockRedis.counts.keys()].join()).not.toContain("lain@example.com");
+    expect(await signIn("lain@example.com", HOME)).toBe(200);
+
+    // Or somebody could start over with an account of their own.
+    await forgetWrongPasswords("orang0@example.com", { ip: CAFE } as Request);
+    expect(await signIn("orang0@example.com", CAFE)).toBe(429);
+  });
+
+  // A whole town can share one address on a mobile network.
+  it("does not count the people who get in at that address", async () => {
+    for (let i = 0; i <= 20 * LIMIT; i += 1) {
+      expect(await signIn(`orang${i}@example.com`, HOME)).toBe(200);
+    }
+  });
+
   it("does not take a list of addresses", async () => {
     expect(await signIn([`${DRIVER}@gmail.com`], HOME)).toBe(422);
+  });
+
+  // It failed while comparing, so only for somebody who has an account.
+  it("does not take a list of passwords", async () => {
+    const body = { email: `${DRIVER}@gmail.com`, password: [PASSWORD] };
+    expect(await post("/login", body, { from: HOME })).toBe(422);
   });
 });
 

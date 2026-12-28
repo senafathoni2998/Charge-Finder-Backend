@@ -95,6 +95,22 @@ const newToken = async () => {
 const reset = (token: string) =>
   post("/reset-password", { token, password: NEW }, HOME);
 
+// "Wrong" came after 280 ms for an account, and after 5 ms without one.
+it("does not let the time that it takes tell who has an account", async () => {
+  const compare = jest.spyOn(bcrypt, "compare");
+  const known = { email: "budi@example.test", password: OLD };
+  expect(await post("/signup", { ...known, name: "Budi" }, HOME)).toBe(201);
+
+  for (const email of [known.email, "siapa@example.test"]) {
+    expect(await post("/login", { email, password: "tebakan" }, HOME)).toBe(401);
+  }
+
+  const [hash, nobodys] = compare.mock.calls.map((call) => call[1]);
+  // It starts with what it costs. One that is too short is refused at once.
+  expect(nobodys.slice(0, 7)).toBe(hash.slice(0, 7));
+  expect(nobodys).toHaveLength(hash.length);
+});
+
 // Too many wrong passwords is what brings most people to the link in the first place.
 describe("a new password after too many wrong ones", () => {
   // It signed them in on the device with the link. Every other one was kept out for the

@@ -179,6 +179,8 @@ describe("auth-controllers", () => {
         const next = jest.fn();
 
         UserMock.findOne.mockResolvedValue(null);
+        // Whatever it is compared with, nobody gets in without an account.
+        bcryptCompareMock.mockResolvedValue(true);
 
         await login(req, res as any, next);
 

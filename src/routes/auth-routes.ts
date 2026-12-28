@@ -4,6 +4,7 @@ import { fileUpload } from "../middleware/fileUpload";
 import {
   emailOf,
   loginAccountRateLimit,
+  loginAddressRateLimit,
   loginRateLimit,
 } from "../middleware/loginRateLimit";
 import { addressOf, createRateLimitMiddleware } from "../middleware/rateLimit";
@@ -66,7 +67,9 @@ router.post(
   "/login",
   needsSession,
   // Before the limit, which has to count every spelling of one address together.
-  [emailField(), check("password").isLength({ min: 6 })],
+  [emailField(), check("password").isString().isLength({ min: 6 })],
+  // First, so that whoever is stopped here leaves no counts behind for every account.
+  loginAddressRateLimit,
   loginRateLimit,
   loginAccountRateLimit,
   authControllers.login
