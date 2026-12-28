@@ -4,7 +4,7 @@ import mongoose, { Types } from "mongoose";
 
 import ChargingTicket from "../models/charging-ticket";
 import HttpError from "../models/http-error";
-import Station from "../models/station";
+import Station, { toGeoPoint } from "../models/station";
 import User from "../models/user";
 import Vehicle from "../models/vehicle";
 import { closeChargingProgressSockets } from "../realtime/charging-progress";
@@ -65,6 +65,27 @@ export const makeStation = (over: Record<string, unknown> = {}) =>
     pricing: { currency: "IDR", perKwh: 2500 },
     ...over,
   });
+
+let nextSourceId = 1;
+
+/** A station that is really there, the way the import leaves it. */
+export const makeRealStation = (over: Record<string, unknown> = {}) => {
+  const { lat, lng } = { lat: -6.2, lng: 106.8, ...over };
+  return Station.create({
+    name: `SPKLU ${randomUUID()}`,
+    lat,
+    lng,
+    location: toGeoPoint(lat, lng),
+    address: "Jl. Nyata 1",
+    connectors: [{ type: "CCS2", powerKW: 120, ports: 2 }],
+    status: "UNKNOWN",
+    lastUpdatedISO: "2026-11-12T00:00:00.000Z",
+    pricing: { currency: "IDR" },
+    operator: "PLN",
+    source: { id: nextSourceId++, verifiedAt: new Date("2026-11-12") },
+    ...over,
+  });
+};
 
 export const makeVehicle = (
   owner: Types.ObjectId,
@@ -177,6 +198,11 @@ export const call = async (
 ) => {
   let answer: { status: number; body: any } | null = null;
   const res = {
+    set: () => res,
+    vary: () => res,
+    json: (json: unknown) => {
+      answer = { status: 200, body: json };
+    },
     status: (status: number) => ({
       json: (json: unknown) => {
         answer = { status, body: json };

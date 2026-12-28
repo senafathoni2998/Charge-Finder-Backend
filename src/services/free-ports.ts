@@ -2,14 +2,15 @@ import type { ClientSession, Types } from "mongoose";
 
 import ChargingTicket from "../models/charging-ticket";
 
-type Row = { type: string; ports: number; availablePorts: number };
+// Only a real station leaves out its free ports, and nobody charges there with this app.
+type Row = { type: string; ports: number; availablePorts?: number | null };
 
 const total = (numbers: number[]) => numbers.reduce((sum, n) => sum + n, 0);
 
 /** The free ports of each row of one connector type, as many as can be true. */
 export const possibleFree = (rows: Row[], inUse: number): number[] => {
   const free = rows.map(({ ports, availablePorts }) =>
-    Math.min(Math.max(availablePorts, 0), ports)
+    Math.min(Math.max(availablePorts ?? 0, 0), ports)
   );
   const room = Math.max(0, total(rows.map(({ ports }) => ports)) - inUse);
   let excess = Math.max(0, total(free) - room);
@@ -39,7 +40,7 @@ export const possibleFreePorts = async (
     .session(session ?? null)
     .lean();
 
-  const free = connectors.map(({ availablePorts }) => availablePorts);
+  const free = connectors.map(({ availablePorts }) => availablePorts ?? 0);
   for (const type of new Set(connectors.map((row) => row.type))) {
     const at = connectors.flatMap((row, i) => (row.type === type ? [i] : []));
     const inUse = running.filter((ticket) => ticket.connectorType === type).length;

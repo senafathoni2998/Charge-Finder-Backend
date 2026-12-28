@@ -75,3 +75,22 @@ export const pointAt = (from: LatLng, km: number, bearing: number): LatLng => {
 
   return { lat: toDeg(lat2), lng: ((toDeg(lng2) + 540) % 360) - 180 };
 };
+
+// One strip after another, because a single box around the country also holds Kuala
+// Lumpur, and the sea where Jakarta ends up without its minus sign.
+const INDONESIA = [
+  { west: 94.5, east: 100.3, south: -4, north: 6.2 }, // Aceh, Medan, Nias
+  { west: 100.3, east: 104.5, south: -6.5, north: 2.6 }, // Riau, Padang, Bengkulu
+  { west: 104.5, east: 109.5, south: -8.9, north: 4.9 }, // Natuna, Lampung, Jakarta
+  { west: 109.5, east: 114, south: -8.9, north: 2.2 }, // Pontianak, Surabaya
+  { west: 114, east: 118.5, south: -9.5, north: 4.5 }, // Tarakan, Bali, Sumbawa
+  { west: 118.5, east: 124.5, south: -11.2, north: 2.5 }, // Sulawesi, Flores, Sumba
+  { west: 124.5, east: 127.5, south: -11.2, north: 5.7 }, // Talaud, Manado, Timor
+  { west: 127.5, east: 141.1, south: -9.5, north: 2.8 }, // Maluku, Papua
+];
+
+export const inIndonesia = (lat: number, lng: number): boolean =>
+  INDONESIA.some(
+    ({ west, east, south, north }) =>
+      lat >= south && lat <= north && lng >= west && lng <= east,
+  );

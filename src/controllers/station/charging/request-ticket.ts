@@ -9,6 +9,7 @@ import ChargingTicket from "../../../models/charging-ticket";
 import Vehicle from "../../../models/vehicle";
 import { buildChargingTicketPayload } from "../../../services/charging-ticket-service";
 import { quoteTicketAmount } from "../../../services/payment/pricing";
+import { onlyAtSamples } from "../../../services/real-stations";
 import {
   carHasConnector,
   isChargingSpeedSupported,
@@ -39,6 +40,7 @@ const sellTicket = async (request: TicketRequest, session: ClientSession) => {
   if (!station) {
     throw new HttpError("Station not found.", 404);
   }
+  onlyAtSamples(station);
   if (station.status === "OFFLINE") {
     throw new HttpError("This station is offline.", 409);
   }

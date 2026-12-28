@@ -5,10 +5,15 @@ import mongoose from "mongoose";
 import HttpError from "../../models/http-error";
 import Station, {
   CONNECTOR_TYPES,
+  SAMPLE_STATIONS,
   type ConnectorType,
 } from "../../models/station";
 import ChargingTicket from "../../models/charging-ticket";
-import { findNearbyStations } from "../../services/nearby-stations";
+import {
+  findNearbyStations,
+  MAX_NEARBY_RADIUS_KM,
+} from "../../services/nearby-stations";
+import { realStationsNear } from "../../services/real-stations";
 import {
   getCachedJson,
   setCachedJson,
@@ -116,6 +121,8 @@ const setStationReadCacheHeaders = (
  * @query limit (optional) - Maximum number of stations to return
  * @query connectorTypes (optional) - Only stations with one of these, such as CCS2,Type2.
  *   Needs a location
+ * @query kind (optional) - "real" for stations that are really there, all of them within
+ *   the distance. Needs a location. Otherwise samples, to try charging with
  * @returns JSON response with array of stations, sorted by distance if location provided
  */
 const getStations = async (
@@ -130,6 +137,7 @@ const getStations = async (
   const radiusKm = parseQueryNumber(req.query.radiusKm);
   const limit = parseQueryNumber(req.query.limit);
   const connectorTypes = parseConnectorTypes(req.query.connectorTypes);
+  const kind = normalizeQueryValue(req.query.kind) ?? "sample";
 
   if (
     (userLat !== null && userLng === null) ||
@@ -157,6 +165,42 @@ const getStations = async (
 
   if (!connectorTypes) {
     return next(new HttpError("Invalid connectorTypes value.", 422));
+  }
+
+  if (kind !== "real" && kind !== "sample") {
+    return next(new HttpError("Invalid kind value.", 422));
+  }
+
+  if (kind === "real") {
+    if (!hasLocation) {
+      return next(
+        new HttpError("Both lat and lng query params are required.", 422),
+      );
+    }
+    let near;
+    try {
+      near = await realStationsNear(
+        { lat: userLat, lng: userLng },
+        Math.min(radiusKm ?? Infinity, MAX_NEARBY_RADIUS_KM),
+        connectorTypes,
+      );
+    } catch (err) {
+      return next(
+        new HttpError("Fetching stations failed, please try again later.", 500),
+      );
+    }
+    // The same for everybody: nobody charges at one of these with this app.
+    setStationReadCacheHeaders(res, false);
+    return res.json({
+      stations: near
+        .slice(0, Math.floor(limit ?? near.length))
+        .map(({ _id, distanceKm, ...station }) => ({
+          ...station,
+          id: String(_id),
+          distanceKm: Math.round(distanceKm * 100) / 100,
+          isChargingHere: false,
+        })),
+    });
   }
 
   const chargingStationIds = new Set<string>();
@@ -246,7 +290,7 @@ const getStations = async (
     // No location provided — return a bounded list (no proximity sort).
     let stations;
     try {
-      stations = await Station.find({}, undefined, {
+      stations = await Station.find(SAMPLE_STATIONS, undefined, {
         limit: DEFAULT_LIST_LIMIT,
       });
     } catch (err) {
@@ -408,6 +452,10 @@ const getStationAvailability = async (
   const connectors = Array.isArray(station.connectors)
     ? station.connectors.map((connector) => {
         const ports = Math.max(0, Number(connector.ports) || 0);
+        // Nobody knows it of a real station, and 0 would say that it is full.
+        if (connector.availablePorts == null) {
+          return { type: connector.type, powerKW: connector.powerKW, ports };
+        }
         // Clamp to [0, ports] so the availability API never reports a nonsensical
         // count (e.g. availablePorts > ports), which would make the client's
         // "in use = ports - availablePorts" go negative. This is defensive against

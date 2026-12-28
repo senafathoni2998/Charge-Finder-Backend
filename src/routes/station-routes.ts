@@ -91,6 +91,14 @@ router.patch(
   stationControllers.updateStation
 );
 
+// The only thing to change about a station that is really there.
+router.patch(
+  "/:stationId/closed",
+  adminMiddleware,
+  [idField("stationId"), check("closed").isBoolean().toBoolean()],
+  stationControllers.setStationClosed
+);
+
 router.post(
   "/request-ticket",
   [

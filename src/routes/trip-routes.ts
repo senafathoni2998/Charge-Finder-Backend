@@ -12,6 +12,8 @@ const planValidators = [
   check("origin.lng").isFloat({ min: -180, max: 180 }),
   check("destination.lat").isFloat({ min: -90, max: 90 }),
   check("destination.lng").isFloat({ min: -180, max: 180 }),
+  // Apps from before there were real stations do not send it.
+  check("kind").optional().isString().isIn(["real", "sample"]),
   idField("vehicleId").optional(),
   check("rangeKm").optional().isFloat({ min: 0 }),
   check("startBatteryPercent").optional().isFloat({ min: 0, max: 100 }),

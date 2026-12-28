@@ -16,6 +16,7 @@ const tripStopSchema = new Schema(
     station: { type: Types.ObjectId, ref: "Station" },
     name: { type: String },
     address: { type: String },
+    operator: { type: String },
     lat: { type: Number },
     lng: { type: Number },
     connectorType: { type: String },

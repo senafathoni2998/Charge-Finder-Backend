@@ -25,6 +25,7 @@ jest.mock("../../controllers/station-controllers", () => ({
   getTicketQuote: jest.fn(),
   createStationCheckIn: jest.fn(),
   deleteStation: jest.fn(),
+  setStationClosed: jest.fn(),
   getStations: jest.fn(),
   createOrUpdateStationReview: jest.fn(),
   getMyStationReview: jest.fn(),
@@ -96,6 +97,14 @@ describe("station-routes", () => {
     it("has GET /:stationId/quote route", () => {
       const routes = getRoutes();
       expect(routes).toContainEqual({ path: "/:stationId/quote", methods: ["get"] });
+    });
+
+    it("only lets an admin close a station, with PATCH /:stationId/closed", () => {
+      const { route } = stationRoutes.stack.find(
+        (layer: any) => layer.route?.path === "/:stationId/closed",
+      );
+      expect(route.methods).toEqual({ patch: true });
+      expect(route.stack[0].handle).toBe(adminMiddleware);
     });
 
     it("has DELETE /delete-station route", () => {
@@ -273,9 +282,9 @@ describe("station-routes", () => {
   });
 
   describe("total route count", () => {
-    it("has exactly 16 routes", () => {
+    it("has exactly 17 routes", () => {
       const routeCount = stationRoutes.stack.filter((layer: any) => layer.route).length;
-      expect(routeCount).toBe(16);
+      expect(routeCount).toBe(17);
     });
   });
 

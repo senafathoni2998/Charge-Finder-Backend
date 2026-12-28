@@ -153,14 +153,15 @@ const adjustStationConnectorAvailability = async (
   const row =
     station?.connectors.findIndex(
       (item) =>
-        item.type === connectorType && item.availablePorts + delta <= item.ports
+        item.type === connectorType &&
+        (item.availablePorts ?? 0) + delta <= item.ports
     ) ?? -1;
   if (!station || row < 0) {
     return { ok: false, reason: "not_found" };
   }
 
   // An admin can have taken ports away from under the cars that are still charging.
-  const { availablePorts } = station.connectors[row];
+  const availablePorts = station.connectors[row].availablePorts ?? 0;
   const free = await possibleFreePorts(
     station._id,
     station.connectors.map((item, i) =>

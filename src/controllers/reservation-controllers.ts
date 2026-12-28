@@ -8,6 +8,7 @@ import User from "../models/user";
 import Vehicle from "../models/vehicle";
 import Reservation from "../models/reservation";
 import type { ConnectorType } from "../models/station";
+import { onlyAtSamples } from "../services/real-stations";
 import {
   validateReservationWindow,
   getConnectorPorts,
@@ -74,6 +75,7 @@ const book = async (
   if (!station) {
     throw new HttpError("Station not found.", 404);
   }
+  onlyAtSamples(station);
   if (station.status === "OFFLINE") {
     throw new HttpError("This station is offline.", 409);
   }
@@ -422,6 +424,7 @@ const getAvailability = async (
     if (!station) {
       return next(new HttpError("Station not found.", 404));
     }
+    onlyAtSamples(station);
 
     const ports = getConnectorPorts(station, connectorType);
     if (ports === null) {
@@ -443,7 +446,7 @@ const getAvailability = async (
     });
   } catch (err) {
     return next(
-      new HttpError("Checking availability failed, please try again later.", 500)
+      toHttpError(err, "Checking availability failed, please try again later.")
     );
   }
 };

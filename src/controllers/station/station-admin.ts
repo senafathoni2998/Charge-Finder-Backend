@@ -7,6 +7,7 @@ import ChargingTicket from "../../models/charging-ticket";
 import Reservation from "../../models/reservation";
 import Station, { toGeoPoint } from "../../models/station";
 import { possibleFreePorts } from "../../services/free-ports";
+import { forgetRealStations } from "../../services/real-stations";
 import { invalidateStation } from "../../services/station-cache";
 import { isDuplicateKeyError } from "../../utils/duplicate-key";
 import {
@@ -82,6 +83,16 @@ const addStation = async (req: Request, res: Response, next: NextFunction) => {
   });
 };
 
+// The next import would undo it.
+const refuseReal = (station: { source?: unknown }) => {
+  if (station.source) {
+    throw new HttpError(
+      "This station comes from Open Charge Map. Correct it there.",
+      409
+    );
+  }
+};
+
 /** Changes what the request names, and answers the station with the photo it had. */
 const changeStation = async (req: Request, session: ClientSession) => {
   const {
@@ -104,6 +115,7 @@ const changeStation = async (req: Request, session: ClientSession) => {
   if (!station) {
     throw new HttpError("Station not found.", 404);
   }
+  refuseReal(station);
 
   const previousImagePath = station.featuredImage;
   if (req.file) {
@@ -249,10 +261,9 @@ const deleteStation = async (
   let station;
   try {
     station = await Station.findById(stationId);
+    if (station) refuseReal(station);
   } catch (err) {
-    return next(
-      new HttpError("Deleting station failed, please try again.", 500)
-    );
+    return next(toHttpError(err, "Deleting station failed, please try again."));
   }
 
   if (!station) {
@@ -300,4 +311,56 @@ const deleteStation = async (
   res.status(200).json({ message: "Station deleted successfully!" });
 };
 
-export { addStation, updateStation, deleteStation };
+/**
+ * Closes a station that is really there, or opens it again
+ *
+ * @purpose All that an admin can change about one. The rest comes from Open Charge Map
+ * @params stationId
+ * @body closed
+ * @returns JSON response with the station
+ * @note Opening it deals with the reports there are, the same as at a sample. A station that
+ *   is out of order according to Open Charge Map stays offline.
+ */
+const setStationClosed = async (
+  req: Request<{ stationId: string }>,
+  res: Response,
+  next: NextFunction
+) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    return next(
+      new HttpError("Invalid inputs passed, please check your data.", 422)
+    );
+  }
+
+  const { stationId } = req.params;
+  const { closed } = req.body as { closed: boolean };
+
+  let station;
+  try {
+    station = await Station.findById(stationId);
+    if (!station?.source) {
+      return next(new HttpError("Station not found.", 404));
+    }
+    station.closedByAdmin = closed || undefined;
+    if (!closed) {
+      station.reopenedAt = new Date();
+      station.reportedBroken = false;
+    }
+    station.status =
+      closed || station.source.closed || station.source.gone ? "OFFLINE" : "UNKNOWN";
+    await station.save();
+  } catch (err) {
+    return next(new HttpError("Updating station failed, please try again.", 500));
+  }
+
+  forgetRealStations();
+  await invalidateStation(stationId);
+
+  res.status(200).json({
+    message: closed ? "Station closed." : "Station opened again.",
+    station: station.toObject({ getters: true }),
+  });
+};
+
+export { addStation, updateStation, deleteStation, setStationClosed };

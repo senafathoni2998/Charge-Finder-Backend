@@ -2,7 +2,7 @@ import ChargingTicket from "../models/charging-ticket";
 import Reservation from "../models/reservation";
 import Station from "../models/station";
 import StationCheckIn from "../models/station-check-in";
-import { haversineKm } from "../utils/geo";
+import { haversineKm, inIndonesia } from "../utils/geo";
 import { possibleFree } from "./free-ports";
 import { openReports, recentSince } from "./station-check-in-service";
 
@@ -63,18 +63,6 @@ const WORST_FIRST: StationIssue["kind"][] = [
 // Wide on purpose. Nobody can take a station off the list that is right after all.
 const PRICE_RANGE = [500, 10_000];
 const POWER_RANGE = [2, 500];
-// One strip after another, because a single box around the country also holds Kuala
-// Lumpur, and the sea where Jakarta ends up without its minus sign.
-const INDONESIA = [
-  { west: 94.5, east: 100.3, south: -4, north: 6.2 }, // Aceh, Medan, Nias
-  { west: 100.3, east: 104.5, south: -6.5, north: 2.6 }, // Riau, Padang, Bengkulu
-  { west: 104.5, east: 109.5, south: -8.9, north: 4.9 }, // Natuna, Lampung, Jakarta
-  { west: 109.5, east: 114, south: -8.9, north: 2.2 }, // Pontianak, Surabaya
-  { west: 114, east: 118.5, south: -9.5, north: 4.5 }, // Tarakan, Bali, Sumbawa
-  { west: 118.5, east: 124.5, south: -11.2, north: 2.5 }, // Sulawesi, Flores, Sumba
-  { west: 124.5, east: 127.5, south: -11.2, north: 5.7 }, // Talaud, Manado, Timor
-  { west: 127.5, east: 141.1, south: -9.5, north: 2.8 }, // Maluku, Papua
-];
 const TWIN_KM = 1;
 // A little over a kilometre, so that a twin is never further than one square away.
 const TWIN_SQUARE = 0.01;
@@ -91,12 +79,6 @@ const outside = (value: number, [least, most]: number[]) =>
 const sum = (numbers: number[]) => numbers.reduce((total, n) => total + n, 0);
 
 const plainName = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
-
-const inIndonesia = (lat: number, lng: number) =>
-  INDONESIA.some(
-    ({ west, east, south, north }) =>
-      !outside(lat, [south, north]) && !outside(lng, [west, east]),
-  );
 
 const twinKey = (
   { name, lat, lng }: { name: string; lat: number; lng: number },
@@ -128,8 +110,9 @@ const groupBy = <T>(rows: T[], keyOf: (row: T) => unknown) => {
  */
 export const findStationIssues = async (now: Date = new Date()) => {
   const saved = await Station.find(
-    {},
+    { "source.gone": { $ne: true } },
     {
+      source: 1,
       name: 1,
       address: 1,
       lat: 1,
@@ -177,7 +160,8 @@ export const findStationIssues = async (now: Date = new Date()) => {
   const sessionsAt = groupBy(sessions, ({ station }) => station);
   const reservationsAt = groupBy(reservations, ({ station }) => station);
   const reportsAt = groupBy(reports, ({ station }) => station);
-  const namesakes = groupBy(stations, (station) => twinKey(station));
+  const samples = stations.filter(({ source }) => !source);
+  const namesakes = groupBy(samples, (station) => twinKey(station));
 
   type Listed = (typeof stations)[number];
 
@@ -250,7 +234,7 @@ export const findStationIssues = async (now: Date = new Date()) => {
     return types.flatMap((connectorType) => {
       const rows = station.connectors.filter(({ type }) => type === connectorType);
       const inUse = charging.filter((ticket) => ticket.connectorType === connectorType);
-      const recorded = sum(rows.map(({ availablePorts }) => availablePorts));
+      const recorded = sum(rows.map(({ availablePorts }) => availablePorts ?? 0));
       const possible = sum(possibleFree(rows, inUse.length));
       return recorded === possible
         ? []
@@ -262,7 +246,7 @@ export const findStationIssues = async (now: Date = new Date()) => {
   // charges through this app. So either can be left over from long ago.
   const full = (station: Listed): StationIssue[] => {
     const { status, connectors, lastUpdatedISO: since } = station;
-    const free = sum(connectors.map(({ availablePorts }) => availablePorts));
+    const free = sum(connectors.map(({ availablePorts }) => availablePorts ?? 0));
     const looksFull = status === "BUSY" || (status === "AVAILABLE" && free <= 0);
     return looksFull &&
       !sessionsAt(station._id).length &&
@@ -293,28 +277,41 @@ export const findStationIssues = async (now: Date = new Date()) => {
       : [];
   };
 
-  const rank = ({ issues }: { issues: StationIssue[] }) =>
-    WORST_FIRST.indexOf(issues[0].kind);
+  // Whoever closed it has dealt with it. It stays, because this is the way back to it.
+  const rank = ({ issues, closed }: { issues: StationIssue[]; closed?: boolean }) =>
+    closed ? WORST_FIRST.length : WORST_FIRST.indexOf(issues[0].kind);
   const wrong = stations
     .map((station) => ({
       id: String(station._id),
       name: station.name,
       address: station.address,
-      issues: [
-        ...(station.status === "OFFLINE" ? closedAnyway(station) : reported(station)),
-        ...place(station),
-        ...prices(station),
-        ...ports(station),
-        ...full(station),
-        ...power(station),
-        ...twin(station),
-      ],
+      // Whatever else is wrong with a real one can only be corrected at Open Charge Map.
+      ...(station.source
+        ? {
+            real: true,
+            closed: station.status === "OFFLINE",
+            issues: reported(station),
+          }
+        : {
+            issues: [
+              ...(station.status === "OFFLINE"
+                ? closedAnyway(station)
+                : reported(station)),
+              ...place(station),
+              ...prices(station),
+              ...ports(station),
+              ...full(station),
+              ...power(station),
+              ...twin(station),
+            ],
+          }),
     }))
     .filter(({ issues }) => issues.length)
     .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
 
   return {
-    checked: stations.length,
+    // Of a real one, only what drivers say is looked at.
+    checked: stations.filter(({ source }) => !source).length,
     found: wrong.length,
     stations: wrong.slice(0, MAX_STATIONS),
   };

@@ -137,6 +137,13 @@ describe("planTrip — multi-stop routing", () => {
     ).toEqual(["near"]);
   });
 
+  // There are chargers of 2,100 kW. No car here takes even a tenth of that.
+  it("does not go out of its way for more power than a car can take", () => {
+    const stations = [st("fast", 200), st("faster", 200, { north: 25, powerKW: 2100 })];
+    stations[0].connectors[0].powerKW = 180;
+    expect(stopsOf({ destination: place(400) }, stations)).toEqual(["fast"]);
+  });
+
   it("does not stop more often than needed", () => {
     const everyTenKm = Array.from({ length: 32 }, (_, i) => st(`${i}`, 10 * i + 5));
     const plan = planTrip(baseParams({ destination: place(330) }), everyTenKm);
