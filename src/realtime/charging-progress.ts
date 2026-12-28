@@ -96,7 +96,7 @@ export const broadcastChargingProgress = (
 
     try {
       ws.send(message);
-    } catch (err) {
+    } catch {
       existing.delete(ws);
     }
   }
@@ -164,7 +164,7 @@ const broadcastTargetReachedIfCrossed = async (
         ticket: snapshot,
       });
     }
-  } catch (err) {
+  } catch {
     // Non-fatal — a later tick retries the claim.
   }
 };
@@ -318,10 +318,11 @@ export const ensureChargingProgressTimer = (ticket: any) => {
             });
           }
           stopSelf();
-          return;
         } catch (err) {
-          return;
+          // The next tick tries again.
+          logger.warn({ err, ticketId }, "Ending a charge that is full failed");
         }
+        return;
       }
 
       const previousProgressPercent =
@@ -349,7 +350,7 @@ export const ensureChargingProgressTimer = (ticket: any) => {
           stopSelf();
           return;
         }
-      } catch (err) {
+      } catch {
         // Ignore transient failures; the next tick will retry.
       }
 
@@ -375,9 +376,14 @@ export const ensureChargingProgressTimer = (ticket: any) => {
       await broadcastTargetReachedIfCrossed(ticketId, key, ticketSnapshot);
     };
 
-    intervalId = setInterval(tick, CHARGING_PROGRESS_TICK_MS);
+    // Nobody waits for a tick either.
+    const run = () =>
+      void tick().catch((err) =>
+        logger.warn({ err, ticketId }, "Following a charge failed"),
+      );
+    intervalId = setInterval(run, CHARGING_PROGRESS_TICK_MS);
     chargingTimers.set(ticketId, intervalId);
-    void tick();
+    run();
   })().catch((err) => {
     // Nobody waits for this, so an error that got any further would end the whole
     // process. Without its claim the ticket gets a new try from the sweep in app.ts.
@@ -632,7 +638,8 @@ export const initChargingProgressWebSocketServer = (
             });
           }
         } catch (err) {
-          // If completion fails, fall back to returning the ticket.
+          // Then this goes on with the ticket as it is.
+          logger.warn({ err }, "Ending a charge that is full failed");
         }
       } else {
         activeTicket.progressPercent = progressPercent;

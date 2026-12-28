@@ -66,7 +66,7 @@ const getUsers = async (req: Request, res: Response, next: NextFunction) => {
     // presenting a truncated list as the entire user base.
     res.status(200).json({ users, total, limit, offset });
   } catch (err) {
-    return next(new HttpError("Fetching users failed, please try again.", 500));
+    return next(new HttpError("Fetching users failed, please try again.", 500, err));
   }
 };
 
@@ -95,7 +95,7 @@ const createUser = async (req: Request, res: Response, next: NextFunction) => {
   try {
     existingUser = await User.findOne({ email });
   } catch (err) {
-    return next(new HttpError("Creating user failed, please try again.", 500));
+    return next(new HttpError("Creating user failed, please try again.", 500, err));
   }
 
   if (existingUser) {
@@ -108,7 +108,7 @@ const createUser = async (req: Request, res: Response, next: NextFunction) => {
     hashedPassword = await bcrypt.hash(password, 12);
   } catch (err) {
     return next(
-      new HttpError("Could not create user, please try again.", 500)
+      new HttpError("Could not create user, please try again.", 500, err)
     );
   }
 
@@ -127,7 +127,7 @@ const createUser = async (req: Request, res: Response, next: NextFunction) => {
     return next(
       isDuplicateKeyError(err)
         ? new HttpError("User exists already.", 422)
-        : new HttpError("Creating user failed, please try again.", 500)
+        : new HttpError("Creating user failed, please try again.", 500, err)
     );
   }
 
@@ -179,7 +179,7 @@ const updateUser = async (req: Request<{ userId: string }>, res: Response, next:
   try {
     user = await User.findById(userId);
   } catch (err) {
-    return next(new HttpError("Updating user failed, please try again.", 500));
+    return next(new HttpError("Updating user failed, please try again.", 500, err));
   }
 
   if (!user) {
@@ -201,7 +201,7 @@ const updateUser = async (req: Request<{ userId: string }>, res: Response, next:
       existingUser = await User.findOne({ email });
     } catch (err) {
       return next(
-        new HttpError("Updating user failed, please try again.", 500)
+        new HttpError("Updating user failed, please try again.", 500, err)
       );
     }
 
@@ -249,7 +249,7 @@ const updateUser = async (req: Request<{ userId: string }>, res: Response, next:
       user.passwordChangedAt = new Date();
     } catch (err) {
       return next(
-        new HttpError("Updating user failed, please try again.", 500)
+        new HttpError("Updating user failed, please try again.", 500, err)
       );
     }
   }
@@ -271,7 +271,7 @@ const updateUser = async (req: Request<{ userId: string }>, res: Response, next:
     return next(
       isDuplicateKeyError(err)
         ? new HttpError("Email is already in use.", 422)
-        : new HttpError("Updating user failed, please try again.", 500)
+        : new HttpError("Updating user failed, please try again.", 500, err)
     );
   }
 
@@ -323,7 +323,7 @@ const deleteUser = async (req: Request<{ userId: string }>, res: Response, next:
   try {
     user = await User.findById(userId);
   } catch (err) {
-    return next(new HttpError("Deleting user failed, please try again.", 500));
+    return next(new HttpError("Deleting user failed, please try again.", 500, err));
   }
 
   if (!user) {
@@ -379,7 +379,7 @@ const deleteUser = async (req: Request<{ userId: string }>, res: Response, next:
       return charging.map((ticket) => ticket.id);
     });
   } catch (err) {
-    return next(new HttpError("Deleting user failed, please try again.", 500));
+    return next(new HttpError("Deleting user failed, please try again.", 500, err));
   }
 
   endedTickets.forEach(clearChargingProgressTimer);
@@ -401,7 +401,7 @@ const getStationIssues = async (
     res.status(200).json(await findStationIssues());
   } catch (err) {
     return next(
-      new HttpError("Checking the stations failed, please try again.", 500),
+      new HttpError("Checking the stations failed, please try again.", 500, err),
     );
   }
 };

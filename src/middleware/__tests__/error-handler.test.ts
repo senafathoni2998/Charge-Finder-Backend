@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { errorHandler, notFoundHandler } from "../error-handler";
-import HttpError from "../../models/http-error";
+import HttpError, { toHttpError } from "../../models/http-error";
 import { NotFoundError } from "../../errors";
 import { logger } from "../../logger";
 
@@ -103,6 +103,26 @@ describe("error-handler middleware", () => {
       expect(res.json).toHaveBeenCalledWith({ message: "An unknown error occurred!" });
       expect(logged).toHaveBeenCalledWith({ err }, "Unhandled error");
       logged.mockRestore();
+    });
+
+    // "Updating station failed" says that it failed. The log has to say why.
+    it("logs why something failed, and does not tell the visitor", () => {
+      const logged = jest.spyOn(logger, "error").mockImplementation(() => undefined);
+      const res = buildRes();
+      const why = new Error("connect ECONNREFUSED mongodb.internal:27017");
+      errorHandler(new HttpError("Updating station failed", 500, why), {} as any, res, jest.fn());
+
+      expect(res.json).toHaveBeenCalledWith({ message: "Updating station failed" });
+      const [{ err }] = logged.mock.calls[0] as unknown as [{ err: Error }];
+      expect(err.cause).toBe(why);
+      logged.mockRestore();
+    });
+
+    it("keeps why a request failed when that was not a refusal of our own", () => {
+      const why = new Error("timed out");
+      expect(toHttpError(why, "It failed").cause).toBe(why);
+      const refusal = new HttpError("nope", 409);
+      expect(toHttpError(refusal, "It failed")).toBe(refusal);
     });
 
     it("passes on what was written for a visitor, also in a 5xx", () => {

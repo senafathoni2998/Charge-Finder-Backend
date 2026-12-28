@@ -45,7 +45,7 @@ const getProfile = async (req: Request, res: Response, next: NextFunction) => {
     // If database query fails, return 500 Internal Server Error
     // This could happen if DB connection is lost or query is malformed
     return next(
-      new HttpError("Fetching profile failed, please try again.", 500)
+      new HttpError("Fetching profile failed, please try again.", 500, err)
     );
   }
 
@@ -103,7 +103,7 @@ const passwordUpdate = async (
   } catch (err) {
     // If database query fails, return 500 error
     return next(
-      new HttpError("Password update failed, please try again.", 500)
+      new HttpError("Password update failed, please try again.", 500, err)
     );
   }
 
@@ -114,7 +114,7 @@ const passwordUpdate = async (
 
   // Verify current password is correct before allowing change
   // This is a critical security step - prevents unauthorized password changes
-  let isValidPassword = false;
+  let isValidPassword: boolean;
   try {
     // Use bcrypt.compare to check if currentPassword matches stored hash
     // bcrypt.compare(plaintext, hash) returns true if they match
@@ -124,7 +124,8 @@ const passwordUpdate = async (
     // If bcrypt comparison fails (rare), return 500 error
     const error = new HttpError(
       "Could not update password, please try again",
-      500
+      500,
+      err,
     );
     return next(error);
   }
@@ -147,7 +148,8 @@ const passwordUpdate = async (
     // If hashing fails, return 500 error
     const error = new HttpError(
       "Could not update password, please try again",
-      500
+      500,
+      err,
     );
     return next(error);
   }
@@ -165,7 +167,7 @@ const passwordUpdate = async (
     // If database save fails, return 500 error
     // The password hasn't been changed in this case
     return next(
-      new HttpError("Password update failed, please try again.", 500)
+      new HttpError("Password update failed, please try again.", 500, err)
     );
   }
 
@@ -217,7 +219,7 @@ const profileUpdate = async (
     user = await User.findById(userId);
   } catch (err) {
     // Database query failed - return 500 error
-    return next(new HttpError("Profile update failed, please try again.", 500));
+    return next(new HttpError("Profile update failed, please try again.", 500, err));
   }
 
   // Check if user exists in database
@@ -255,7 +257,7 @@ const profileUpdate = async (
   } catch (err) {
     // Database save failed - return 500 error
     // No changes have been persisted in this case
-    return next(new HttpError("Profile update failed, please try again.", 500));
+    return next(new HttpError("Profile update failed, please try again.", 500, err));
   }
 
   // Clean up old profile image if it was replaced

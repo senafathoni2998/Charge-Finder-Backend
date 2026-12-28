@@ -162,7 +162,7 @@ const updateVehicle = async (
     await vehicle.save();
   } catch (err) {
     return next(
-      new HttpError("Updating vehicle failed, please try again.", 500)
+      new HttpError("Updating vehicle failed, please try again.", 500, err)
     );
   }
 

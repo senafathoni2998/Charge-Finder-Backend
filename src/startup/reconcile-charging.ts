@@ -104,7 +104,7 @@ export const reconcileChargingTickets = async (): Promise<ReconcileResult> => {
     failed: 0,
   };
 
-  let tickets: any[] = [];
+  let tickets: any[];
   try {
     tickets = (await ChargingTicket.find({
       chargingStatus: "IN_PROGRESS",

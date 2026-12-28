@@ -361,7 +361,7 @@ describe("admin-controllers", () => {
 
         expect(mockUser.save).toHaveBeenCalled();
         expect(deleteImageMock).toHaveBeenCalledWith("old_image.jpg");
-        // @ts-ignore
+        // @ts-expect-error the controller adds it
         expect(mockUser.password).toBe("new_hashed_pw");
         expect(res.status).toHaveBeenCalledWith(200);
     });
@@ -435,7 +435,7 @@ describe("admin-controllers", () => {
 
     // The database reads "ABC123" and "abc123" as the same id.
     it.each(["abc123", "ABC123"])("cannot be deleted by themselves (%s)", async (id) => {
-        const { account, next } = await ask(deleteUser, id);
+        const { next } = await ask(deleteUser, id);
 
         expect(next.mock.calls[0][0]).toMatchObject({
             code: 409, message: "You can't delete your own account."

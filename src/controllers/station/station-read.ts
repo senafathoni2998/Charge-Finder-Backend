@@ -186,7 +186,7 @@ const getStations = async (
       );
     } catch (err) {
       return next(
-        new HttpError("Fetching stations failed, please try again later.", 500),
+        new HttpError("Fetching stations failed, please try again later.", 500, err),
       );
     }
     // The same for everybody: nobody charges at one of these with this app.
@@ -229,6 +229,7 @@ const getStations = async (
         new HttpError(
           "Fetching charging status failed, please try again later.",
           500,
+          err,
         ),
       );
     }
@@ -247,7 +248,7 @@ const getStations = async (
       );
     } catch (err) {
       return next(
-        new HttpError("Fetching stations failed, please try again later.", 500),
+        new HttpError("Fetching stations failed, please try again later.", 500, err),
       );
     }
     stationsPayload = nearby.map(({ _id, distanceKm, ...station }) => {
@@ -282,7 +283,7 @@ const getStations = async (
           >;
           stationsPayload.push({ ...snapshot, isChargingHere: true });
         }
-      } catch (err) {
+      } catch {
         // Non-fatal — still return the nearby stations we already have.
       }
     }
@@ -295,7 +296,7 @@ const getStations = async (
       });
     } catch (err) {
       return next(
-        new HttpError("Fetching stations failed, please try again later.", 500),
+        new HttpError("Fetching stations failed, please try again later.", 500, err),
       );
     }
 
@@ -356,7 +357,7 @@ const getStationById = async (
       station = await Station.findById(stationId);
     } catch (err) {
       return next(
-        new HttpError("Fetching station failed, please try again later.", 500),
+        new HttpError("Fetching station failed, please try again later.", 500, err),
       );
     }
 
@@ -391,6 +392,7 @@ const getStationById = async (
         new HttpError(
           "Fetching charging status failed, please try again later.",
           500,
+          err,
         ),
       );
     }
@@ -441,6 +443,7 @@ const getStationAvailability = async (
       new HttpError(
         "Fetching availability failed, please try again later.",
         500,
+        err,
       ),
     );
   }

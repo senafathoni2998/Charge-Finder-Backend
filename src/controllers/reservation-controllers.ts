@@ -251,7 +251,7 @@ const getMyReservations = async (
       .lean();
   } catch (err) {
     return next(
-      new HttpError("Fetching reservations failed, please try again later.", 500)
+      new HttpError("Fetching reservations failed, please try again later.", 500, err)
     );
   }
 
@@ -298,7 +298,7 @@ const getReservationById = async (
       .lean();
   } catch (err) {
     return next(
-      new HttpError("Fetching reservation failed, please try again later.", 500)
+      new HttpError("Fetching reservation failed, please try again later.", 500, err)
     );
   }
 
@@ -350,7 +350,7 @@ const cancelReservation = async (
       .populate("vehicle", "name");
   } catch (err) {
     return next(
-      new HttpError("Cancelling reservation failed, please try again.", 500)
+      new HttpError("Cancelling reservation failed, please try again.", 500, err)
     );
   }
 
@@ -368,7 +368,7 @@ const cancelReservation = async (
       await reservation.save();
     } catch (err) {
       return next(
-        new HttpError("Cancelling reservation failed, please try again.", 500)
+        new HttpError("Cancelling reservation failed, please try again.", 500, err)
       );
     }
   }
@@ -495,7 +495,7 @@ const getStationReservations = async (
       .lean();
   } catch (err) {
     return next(
-      new HttpError("Fetching reservations failed, please try again later.", 500)
+      new HttpError("Fetching reservations failed, please try again later.", 500, err)
     );
   }
 

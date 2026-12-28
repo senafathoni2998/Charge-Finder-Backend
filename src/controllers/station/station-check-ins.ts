@@ -49,7 +49,7 @@ const createStationCheckIn = async (
   try {
     station = await Station.findById(stationId).select({ lat: 1, lng: 1 });
   } catch (err) {
-    return next(new HttpError("Saving your report failed, please try again.", 500));
+    return next(new HttpError("Saving your report failed, please try again.", 500, err));
   }
 
   if (!station) {
@@ -79,7 +79,7 @@ const createStationCheckIn = async (
       reportedFrom: { lat, lng },
     });
   } catch (err) {
-    return next(new HttpError("Saving your report failed, please try again.", 500));
+    return next(new HttpError("Saving your report failed, please try again.", 500, err));
   }
   const { checkIn, created } = saved;
 
@@ -131,7 +131,7 @@ const listStationCheckIns = async (
     res.status(200).json(await recentReports(stationId));
   } catch (err) {
     return next(
-      new HttpError("Fetching reports failed, please try again later.", 500),
+      new HttpError("Fetching reports failed, please try again later.", 500, err),
     );
   }
 };

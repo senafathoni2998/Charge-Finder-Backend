@@ -62,7 +62,7 @@ const updateChargingProgress = async (
     }).sort({ createdAt: -1 });
   } catch (err) {
     return next(
-      new HttpError("Updating charging progress failed, please try again.", 500)
+      new HttpError("Updating charging progress failed, please try again.", 500, err)
     );
   }
 
@@ -120,7 +120,7 @@ const updateChargingProgress = async (
       }
     } catch (err) {
       return next(
-        new HttpError("Completing charging failed, please try again.", 500)
+        new HttpError("Completing charging failed, please try again.", 500, err)
       );
     }
 
@@ -144,7 +144,7 @@ const updateChargingProgress = async (
     await ticket.save();
   } catch (err) {
     return next(
-      new HttpError("Updating charging progress failed, please try again.", 500)
+      new HttpError("Updating charging progress failed, please try again.", 500, err)
     );
   }
 
@@ -161,7 +161,7 @@ const updateChargingProgress = async (
     } else {
       await setActiveVehicleChargingStatus(sessionUserId, "CHARGING");
     }
-  } catch (err) {
+  } catch {
     // Best-effort: charging should not fail due to vehicle status update.
   }
 

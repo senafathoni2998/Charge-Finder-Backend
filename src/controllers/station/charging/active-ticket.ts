@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import { validationResult } from "express-validator";
 
+import { logger } from "../../../logger";
 import HttpError from "../../../models/http-error";
 import ChargingTicket from "../../../models/charging-ticket";
 import {
@@ -55,7 +56,7 @@ const getActiveTicketForStation = async (
     }).sort({ createdAt: -1 });
   } catch (err) {
     return next(
-      new HttpError("Fetching ticket failed, please try again.", 500)
+      new HttpError("Fetching ticket failed, please try again.", 500, err)
     );
   }
 
@@ -115,7 +116,8 @@ const getActiveTicketForStation = async (
         }
         activeTicket = null;
       } catch (err) {
-        // If completion fails, fall back to returning the ticket.
+        // Then this answers with the ticket as it is.
+        logger.warn({ err }, "Ending a charge that is full failed");
       }
     } else {
       activeTicket.progressPercent = progressPercent;

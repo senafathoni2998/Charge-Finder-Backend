@@ -351,7 +351,7 @@ const setStationClosed = async (
       closed || station.source.closed || station.source.gone ? "OFFLINE" : "UNKNOWN";
     await station.save();
   } catch (err) {
-    return next(new HttpError("Updating station failed, please try again.", 500));
+    return next(new HttpError("Updating station failed, please try again.", 500, err));
   }
 
   forgetRealStations();

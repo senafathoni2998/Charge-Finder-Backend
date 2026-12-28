@@ -122,7 +122,7 @@ describe("charging-ticket/payload", () => {
         user: "user-123",
       };
 
-      const result = await buildChargingTicketPayload(ticket, { userId: "user-123" });
+      await buildChargingTicketPayload(ticket, { userId: "user-123" });
 
       expect(Vehicle.findOne).toHaveBeenCalledWith({ owner: "user-123", active: true });
     });

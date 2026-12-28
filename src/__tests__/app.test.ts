@@ -188,3 +188,40 @@ describe("every five minutes", () => {
     expect(refreshStaleTrust).toHaveBeenCalledTimes(1);
   });
 });
+
+// It stayed up without answering anybody, so nothing started it again. Docker does that
+// for a process that has ended. This kept the site down for two days once.
+describe("starting without a part that it needs", () => {
+  const startAgain = async (breakIt: () => void) => {
+    const exit = jest.spyOn(process, "exit").mockImplementation((() => {}) as never);
+    jest.isolateModules(() => {
+      const isolated = require("mongoose");
+      jest.spyOn(isolated.default ?? isolated, "connect").mockResolvedValue(isolated);
+      breakIt();
+      require("../app");
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const codes = exit.mock.calls.map(([code]) => code);
+    exit.mockRestore();
+    return codes;
+  };
+
+  it("ends when it cannot reach the database", async () => {
+    expect(
+      await startAgain(() => {
+        const isolated = require("mongoose");
+        (isolated.default ?? isolated).connect.mockRejectedValueOnce(new Error("bad auth"));
+      }),
+    ).toEqual([1]);
+  });
+
+  it("ends when what comes after that fails", async () => {
+    expect(
+      await startAgain(() => {
+        require("../startup/charging-sweep").sweepCharging.mockRejectedValueOnce(
+          new Error("no such collection"),
+        );
+      }),
+    ).toEqual([1]);
+  });
+});

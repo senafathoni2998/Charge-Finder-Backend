@@ -207,7 +207,7 @@ describe("charging-ticket/persistence", () => {
     });
 
     it("decrements available ports for negative delta", async () => {
-      const result = await adjustStationConnectorAvailability("station-123", "CCS2", -1);
+      await adjustStationConnectorAvailability("station-123", "CCS2", -1);
 
       expect(Station.updateOne).toHaveBeenCalledWith(
         {

@@ -117,38 +117,6 @@ describe("fileUpload middleware", () => {
     });
   });
 
-  describe("fileFilter", () => {
-    it("accepts png files", () => {
-      const limits = (fileUpload as any).limits;
-      
-      // We need to test the fileFilter function
-      // Since multer doesn't expose fileFilter directly, we test through the middleware
-      const mockFile = {
-        mimetype: "image/png",
-        originalname: "test.png",
-      } as Express.Multer.File;
-
-      // The fileFilter is part of the multer options
-      // We can access it through the internal structure
-      const options = (fileUpload as any);
-      
-      // Verify limits are set correctly
-      expect(limits.fileSize).toBe(500000);
-    });
-
-    it("accepts jpeg files", () => {
-      // Verify that the middleware is configured to accept jpeg
-      const limits = (fileUpload as any).limits;
-      expect(limits.fileSize).toBe(500000);
-    });
-
-    it("accepts jpg files", () => {
-      // Verify that the middleware is configured
-      const limits = (fileUpload as any).limits;
-      expect(limits.fileSize).toBe(500000);
-    });
-  });
-
   describe("limits", () => {
     it("has file size limit of 500KB", () => {
       const limits = (fileUpload as any).limits;
@@ -188,7 +156,6 @@ describe("fileUpload MIME type validation", () => {
   it("should have correct MIME type mappings", () => {
     // Testing the expected behavior based on the MIME_TYPE_MAP
     const validMimeTypes = ["image/png", "image/jpeg", "image/jpg"];
-    const invalidMimeTypes = ["image/gif", "image/webp", "application/pdf"];
 
     // These are the expected extensions for valid mime types
     const expectedExtensions: Record<string, string> = {

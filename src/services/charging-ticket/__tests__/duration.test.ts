@@ -196,7 +196,7 @@ describe("charging-ticket/duration", () => {
         vehicle: { _id: { toString: () => "objectid-123" } },
         chargingSpeed: "NORMAL",
       };
-      const result = await resolveChargingDurationMsForTicket(ticket);
+      await resolveChargingDurationMsForTicket(ticket);
 
       expect(Vehicle.findById).toHaveBeenCalledWith("objectid-123", expect.any(Object));
     });

@@ -1,4 +1,3 @@
-import { Request, Response, NextFunction } from "express";
 
 const mockFindById = jest.fn();
 jest.mock("../../models/user", () => ({

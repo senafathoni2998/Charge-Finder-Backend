@@ -64,7 +64,7 @@ export const checkAccount = async (
     account = (await User.findById(sessionUser.id)
       .select({ role: 1, status: 1, passwordChangedAt: 1 })
       .lean()) as AccountSnapshot | null;
-  } catch (err) {
+  } catch {
     return NOT_CHECKED;
   }
 

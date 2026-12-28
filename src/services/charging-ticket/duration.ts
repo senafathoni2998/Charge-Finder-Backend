@@ -96,7 +96,7 @@ const resolveChargingDurationMsForTicket = async (ticket: any) => {
       chargingSpeed,
       targetBatteryPercent
     );
-  } catch (err) {
+  } catch {
     return getMaxChargingDurationMs(chargingSpeed);
   }
 };

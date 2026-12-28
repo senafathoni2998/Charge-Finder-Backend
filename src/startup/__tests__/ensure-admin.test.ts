@@ -1,6 +1,5 @@
 export {};
 
-import bcrypt from "bcryptjs";
 import { ensureAdminUser } from "../ensure-admin";
 
 // Mock User model

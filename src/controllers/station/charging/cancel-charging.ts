@@ -59,7 +59,7 @@ const cancelCharging = async (
     }).sort({ createdAt: -1 });
   } catch (err) {
     return next(
-      new HttpError("Cancelling charging failed, please try again.", 500)
+      new HttpError("Cancelling charging failed, please try again.", 500, err)
     );
   }
 
@@ -110,7 +110,7 @@ const cancelCharging = async (
     }
   } catch (err) {
     return next(
-      new HttpError("Cancelling charging failed, please try again.", 500)
+      new HttpError("Cancelling charging failed, please try again.", 500, err)
     );
   }
 

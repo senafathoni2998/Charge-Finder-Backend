@@ -374,7 +374,7 @@ const planTripHandler = async (
   try {
     result = await runPlan(req, userId);
   } catch (err) {
-    return next(new HttpError("Planning trip failed, please try again later.", 500));
+    return next(new HttpError("Planning trip failed, please try again later.", 500, err));
   }
   if ("error" in result) {
     return next(result.error);
@@ -402,7 +402,7 @@ const saveTrip = async (req: SessionReq, res: Response, next: NextFunction) => {
   try {
     result = await runPlan(req, userId);
   } catch (err) {
-    return next(new HttpError("Planning trip failed, please try again later.", 500));
+    return next(new HttpError("Planning trip failed, please try again later.", 500, err));
   }
   if ("error" in result) {
     return next(result.error);
@@ -455,7 +455,7 @@ const saveTrip = async (req: SessionReq, res: Response, next: NextFunction) => {
     });
     await trip.save();
   } catch (err) {
-    return next(new HttpError("Saving trip failed, please try again.", 500));
+    return next(new HttpError("Saving trip failed, please try again.", 500, err));
   }
 
   res.status(201).json({
@@ -482,7 +482,7 @@ const getMyTrips = async (req: SessionReq, res: Response, next: NextFunction) =>
       .limit(MAX_LISTED)
       .lean();
   } catch (err) {
-    return next(new HttpError("Fetching trips failed, please try again later.", 500));
+    return next(new HttpError("Fetching trips failed, please try again later.", 500, err));
   }
 
   res.status(200).json({
@@ -513,7 +513,7 @@ const getTripById = async (req: SessionReq<{ tripId: string }>, res: Response, n
   try {
     trip = await Trip.findById(tripId).lean();
   } catch (err) {
-    return next(new HttpError("Fetching trip failed, please try again later.", 500));
+    return next(new HttpError("Fetching trip failed, please try again later.", 500, err));
   }
   if (!trip) {
     return next(new HttpError("Trip not found.", 404));
@@ -548,7 +548,7 @@ const deleteTrip = async (req: SessionReq<{ tripId: string }>, res: Response, ne
   try {
     trip = await Trip.findById(tripId);
   } catch (err) {
-    return next(new HttpError("Deleting trip failed, please try again.", 500));
+    return next(new HttpError("Deleting trip failed, please try again.", 500, err));
   }
   if (!trip) {
     return next(new HttpError("Trip not found.", 404));
@@ -560,7 +560,7 @@ const deleteTrip = async (req: SessionReq<{ tripId: string }>, res: Response, ne
   try {
     await trip.deleteOne();
   } catch (err) {
-    return next(new HttpError("Deleting trip failed, please try again.", 500));
+    return next(new HttpError("Deleting trip failed, please try again.", 500, err));
   }
 
   res.status(200).json({ message: "Trip deleted." });

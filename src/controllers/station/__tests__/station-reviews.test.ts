@@ -7,14 +7,12 @@ import {
 } from "../station-reviews";
 import Station from "../../../models/station";
 import StationReview from "../../../models/station-review";
-import HttpError from "../../../models/http-error";
 import { validationResult } from "express-validator";
 import { invalidateStation } from "../../../services/station-cache";
 import {
   hasCompletedChargingAtStation,
   recomputeStationRating,
   getStationReviewSummary,
-  buildReviewPayload,
 } from "../../../services/station-review-service";
 
 jest.mock("express-validator", () => ({
