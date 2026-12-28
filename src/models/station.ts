@@ -35,6 +35,8 @@ export type Station = {
   connectors: Connector[];
   status: Availability;
   lastUpdatedISO: string;
+  /** When an admin last put it back online. */
+  reopenedAt?: Date;
   photos: StationPhoto[];
   // Public path of the station's uploaded feature (hero) image, e.g.
   // "uploads/images/2026/07/<uuid>.png". Optional — falls back to the gradient
@@ -111,6 +113,7 @@ const stationSchema = new Schema({
   connectors: { type: [connectorSchema], required: true },
   status: { type: String, enum: ["AVAILABLE", "BUSY", "OFFLINE"], required: true },
   lastUpdatedISO: { type: String, required: true },
+  reopenedAt: { type: Date },
   photos: { type: [stationPhotoSchema], default: [], required: true },
   // Uploaded feature-image public path (see the Station type). Nullable so the
   // update controller can clear it; absent on stations that never set one.

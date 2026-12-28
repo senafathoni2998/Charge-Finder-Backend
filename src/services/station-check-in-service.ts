@@ -112,6 +112,19 @@ const RECENT_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const LATEST_REPORTS = 5;
 
+/** From when on a report is recent. */
+export const recentSince = (now: Date) =>
+  new Date(now.getTime() - RECENT_DAYS * DAY_MS);
+
+/** Everybody's latest report, out of a list that has the newest first. */
+export const latestPerPerson = <T extends { user: unknown }>(reports: T[]): T[] => {
+  const seen = new Set<string>();
+  return reports.filter(({ user }) => {
+    const person = String(user);
+    return !seen.has(person) && seen.add(person);
+  });
+};
+
 /**
  * What drivers found at a station in the last week, for everybody to read.
  *
@@ -124,20 +137,13 @@ export const recentReports = async (
   now: Date = new Date(),
 ) => {
   const reports = await StationCheckIn.find(
-    {
-      station: stationId,
-      createdAt: { $gte: new Date(now.getTime() - RECENT_DAYS * DAY_MS) },
-    },
+    { station: stationId, createdAt: { $gte: recentSince(now) } },
     { user: 1, outcome: 1, connectorType: 1, createdAt: 1 },
   )
     .sort({ createdAt: -1 })
     .lean();
 
-  const seen = new Set<string>();
-  const latest = reports.filter(({ user }) => {
-    const person = String(user);
-    return !seen.has(person) && seen.add(person);
-  });
+  const latest = latestPerPerson(reports);
 
   return {
     days: RECENT_DAYS,

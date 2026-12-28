@@ -1,4 +1,5 @@
 import {
+  getStationIssues,
   getUsers,
   createUser,
   updateUser,
@@ -6,6 +7,7 @@ import {
 } from "../admin-controllers";
 import User from "../../models/user";
 import HttpError from "../../models/http-error";
+import { findStationIssues } from "../../services/station-issues";
 import { validationResult } from "express-validator";
 import bcrypt from "bcryptjs";
 import mongoose from "mongoose";
@@ -32,6 +34,9 @@ jest.mock("../../models/station-review", () => ({}));
 jest.mock("../../models/trip", () => ({}));
 jest.mock("../../services/charging-ticket-service", () => ({}));
 jest.mock("../../realtime/charging-progress", () => ({}));
+
+// Tested against a real database, in src/__dbtests__/station-issues.test.ts.
+jest.mock("../../services/station-issues", () => ({ findStationIssues: jest.fn() }));
 
 jest.mock("../../utils/image-paths", () => ({
   deletePublicImageFile: jest.fn(),
@@ -100,6 +105,15 @@ describe("admin-controllers", () => {
         isEmpty: () => true,
         array: () => [] 
     });
+  });
+
+  it("says so when the stations could not be checked", async () => {
+    (findStationIssues as jest.Mock).mockRejectedValue(new Error("no database"));
+    const next = jest.fn();
+    await getStationIssues({} as never, buildRes() as never, next);
+    expect(next).toHaveBeenCalledWith(
+      new HttpError("Checking the stations failed, please try again.", 500),
+    );
   });
 
   describe("getUsers", () => {

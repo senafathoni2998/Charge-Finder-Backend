@@ -318,10 +318,11 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 | PATCH | `/api/profile/update-password` | auth | Change password after verifying the current one |
 | PATCH | `/api/profile/update-profile` | auth | Update name/region/image (multipart) |
 
-### Admin (users) — `/api/admin`
+### Admin — `/api/admin`
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
+| GET | `/api/admin/station-issues` | admin | Stations with something that is probably wrong (reports, prices, ports, place), the worst first; at most 100, with how many there are |
 | GET | `/api/admin/users` | admin | List all users (passwords excluded) |
 | POST | `/api/admin/users` | admin | Create a user with a specified role (201) |
 | PATCH | `/api/admin/users/:userId` | admin | Update a user (multipart; email uniqueness enforced) |

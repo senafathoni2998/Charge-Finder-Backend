@@ -13,6 +13,7 @@ jest.mock("../../middleware/fileUpload", () => ({
 }));
 
 jest.mock("../../controllers/admin-controllers", () => ({
+  getStationIssues: jest.fn(),
   getUsers: jest.fn(),
   createUser: jest.fn(),
   updateUser: jest.fn(),
@@ -55,9 +56,12 @@ describe("admin-routes", () => {
   });
 
   describe("middleware configuration", () => {
-    it("uses adminMiddleware for protected routes", () => {
-      // The adminMiddleware module should be imported in admin-routes
-      expect(adminMiddleware).toBeDefined();
+    it("lets nobody but an admin past, on every address", () => {
+      const routes = adminRoutes.stack.map((layer: any) => layer.route);
+      expect(routes.length).toBeGreaterThan(4);
+      for (const route of routes) {
+        expect(route.stack[0].handle).toBe(adminMiddleware);
+      }
     });
 
     it("uses fileUpload middleware for image uploads", () => {
@@ -103,9 +107,9 @@ describe("admin-routes", () => {
   });
 
   describe("total route count", () => {
-    it("has exactly 4 routes", () => {
+    it("has exactly 5 routes", () => {
       const routeCount = adminRoutes.stack.filter((layer: any) => layer.route).length;
-      expect(routeCount).toBe(4);
+      expect(routeCount).toBe(5);
     });
   });
 });

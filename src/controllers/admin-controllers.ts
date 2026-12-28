@@ -15,6 +15,7 @@ import Trip from "../models/trip";
 import { clearChargingProgressTimer } from "../realtime/charging-progress";
 import { keepSignedIn } from "../services/account-session";
 import { adjustStationConnectorAvailability } from "../services/charging-ticket-service";
+import { findStationIssues } from "../services/station-issues";
 import { isDuplicateKeyError } from "../utils/duplicate-key";
 import {
   deletePublicImageFile,
@@ -378,7 +379,23 @@ const deleteUser = async (req: Request<{ userId: string }>, res: Response, next:
   res.status(200).json({ message: "User deleted successfully!" });
 };
 
+/** Which stations probably have something wrong in their data, the worst first. */
+const getStationIssues = async (
+  _req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    res.status(200).json(await findStationIssues());
+  } catch (err) {
+    return next(
+      new HttpError("Checking the stations failed, please try again.", 500),
+    );
+  }
+};
+
 export {
+  getStationIssues,
   getUsers,
   createUser,
   updateUser,

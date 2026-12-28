@@ -122,10 +122,9 @@ const changeStation = async (req: Request, session: ClientSession) => {
     station.lng = lng;
   }
 
-  // Keep the GeoJSON location in sync whenever coordinates change.
-  if (lat !== undefined || lng !== undefined) {
-    station.set("location", toGeoPoint(station.lat, station.lng));
-  }
+  // The search finds a station by this copy of its place. Always, so that saving a
+  // station that lost it brings it back.
+  station.set("location", toGeoPoint(station.lat, station.lng));
 
   if (typeof address === "string") {
     station.address = address;
@@ -142,6 +141,9 @@ const changeStation = async (req: Request, session: ClientSession) => {
   }
 
   if (status === "AVAILABLE" || status === "BUSY" || status === "OFFLINE") {
+    if (station.status === "OFFLINE" && status !== "OFFLINE") {
+      station.reopenedAt = new Date();
+    }
     station.status = status;
   }
 

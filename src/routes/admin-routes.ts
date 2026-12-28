@@ -11,6 +11,12 @@ const router = express.Router();
 
 router.get("/users", adminMiddleware, adminControllers.getUsers);
 
+router.get(
+  "/station-issues",
+  adminMiddleware,
+  adminControllers.getStationIssues
+);
+
 router.post(
   "/users",
   adminMiddleware,

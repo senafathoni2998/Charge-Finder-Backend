@@ -88,6 +88,7 @@ const resolveClientKey = (req: Request) => {
  * Redis, in the same memory as everybody's session, so they now share a single one.
  */
 export const API_ADDRESSES: ReadonlySet<string> = new Set([
+  "/api/admin/station-issues",
   "/api/admin/users",
   "/api/admin/users/:id",
   "/api/auth/admin/signup",

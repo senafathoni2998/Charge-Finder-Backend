@@ -7,7 +7,7 @@ type Row = { type: string; ports: number; availablePorts: number };
 const total = (numbers: number[]) => numbers.reduce((sum, n) => sum + n, 0);
 
 /** The free ports of each row of one connector type, as many as can be true. */
-const possibleFree = (rows: Row[], inUse: number): number[] => {
+export const possibleFree = (rows: Row[], inUse: number): number[] => {
   const free = rows.map(({ ports, availablePorts }) =>
     Math.min(Math.max(availablePorts, 0), ports)
   );
