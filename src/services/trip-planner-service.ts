@@ -3,12 +3,23 @@ import { POOR_SCORE } from "./station-trust";
 
 /**
  * How much longer a road is than the straight line between two places. An estimate for
- * Indonesia: there is no routing engine that knows the roads.
+ * Indonesia, for when no routing engine says it. See plan-by-road.ts.
  */
 export const ROAD_FACTOR = 1.4;
 
-// Only used to compare one route with another.
-const SPEED_KMH = 60;
+/** What is known about the roads of a trip. */
+export type Roads = {
+  /** How much longer than the straight line, where nobody measured them. */
+  factor: number;
+  /** How fast it goes there. Only used to compare one route with another. */
+  speedKmh: number;
+  measured: (RoadLeg & { from: LatLng; to: LatLng })[];
+};
+export type RoadLeg = { km: number; hours: number };
+
+const ESTIMATE: Roads = { factor: ROAD_FACTOR, speedKmh: 60, measured: [] };
+// No car goes faster than this on average, so a measured road never takes less.
+const TOP_SPEED_KMH = 120;
 // Most cars here do not take more than this, whatever the charger could give.
 const MOST_KW = 150;
 // Leaving the road, plugging in and paying.
@@ -75,10 +86,14 @@ export type PlanStop = {
   departBatteryPercent: number;
 };
 
+type PlanPoint = LatLng & { label: string };
+
 export type PlanLeg = {
-  from: LatLng & { label: string };
-  to: LatLng & { label: string };
+  from: PlanPoint;
+  to: PlanPoint;
   distanceKm: number;
+  /** How long it takes to drive. Only when it was measured. */
+  minutes?: number;
   arrivalBatteryPercent: number;
 };
 
@@ -93,6 +108,8 @@ export type TripPlan = {
   perStopUsableKm: number;
   stops: PlanStop[];
   legs: PlanLeg[];
+  /** The road itself, as an encoded polyline. Without it every distance is an estimate. */
+  road?: { line: string; minutes: number };
 };
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -153,10 +170,11 @@ const isUnreliable = ({ trust }: PlanStation) =>
 
 /** Somewhere the trip can go: its start, its destination, or a station to charge at. */
 type Place = {
-  point: LatLng;
+  point: PlanPoint;
+  key: string;
   sphere: SpherePoint;
-  label: string;
-  stop?: { station: PlanStation; connector: PlanStationConnector; detourKm: number };
+  stop?: Omit<PlanStop, "distanceFromPrevKm" | "cumulativeKm" | "arrivalBatteryPercent">;
+  unreliable: boolean;
   toDestinationKm: number;
   // The fastest way here that is known so far, and when one can leave again.
   hours: number;
@@ -165,10 +183,13 @@ type Place = {
   settled: boolean;
 };
 
-const placeAt = (point: LatLng, label: string): Place => ({
-  point,
-  sphere: toSphere(point),
-  label,
+const keyOf = ({ lat, lng }: LatLng) => `${lat},${lng}`;
+
+const placeAt = ({ lat, lng }: LatLng, label: string): Place => ({
+  point: { lat, lng, label },
+  key: keyOf({ lat, lng }),
+  sphere: toSphere({ lat, lng }),
+  unreliable: false,
   toDestinationKm: 0,
   hours: Infinity,
   previous: null,
@@ -176,11 +197,105 @@ const placeAt = (point: LatLng, label: string): Place => ({
   settled: false,
 });
 
-const roadKm = (from: Place, to: Place) =>
-  sphereKm(from.sphere, to.sphere) * ROAD_FACTOR;
+/** How far the car gets, in km, always leaving the reserve in the battery. */
+const rangesOf = ({
+  fullRangeKm,
+  startBatteryPercent,
+  bufferPercent,
+  chargeToPercent,
+}: PlanParams) => {
+  const reserveKm = fullRangeKm * (bufferPercent / 100);
+  return {
+    reserveKm,
+    usableStartKm: fullRangeKm * (startBatteryPercent / 100) - reserveKm,
+    perStopUsableKm: fullRangeKm * (chargeToPercent / 100) - reserveKm,
+  };
+};
 
-/** The least a trip through this place can take. */
-const leastHours = (place: Place) => place.hours + place.toDestinationKm / SPEED_KMH;
+/** A plan without a way to get there yet. */
+const noRoute = (params: PlanParams, directKm: number): TripPlan => {
+  const { reserveKm, usableStartKm, perStopUsableKm } = rangesOf(params);
+  return {
+    feasible: false,
+    directDistanceKm: round2(directKm),
+    totalDistanceKm: 0,
+    totalStops: 0,
+    reserveKm: round2(reserveKm),
+    usableStartKm: round2(usableStartKm),
+    perStopUsableKm: round2(perStopUsableKm),
+    stops: [],
+    legs: [],
+  };
+};
+
+/** Why there is no plan, when that is not up to the car or the stations. */
+export const impossible = (params: PlanParams, reason: string): TripPlan => ({
+  ...noRoute(params, 0),
+  reason,
+});
+
+/** The distances and the battery along a route, given how long each part of it is. */
+const describeRoute = (
+  params: PlanParams,
+  points: PlanPoint[],
+  stops: NonNullable<Place["stop"]>[],
+  kms: number[]
+): Pick<TripPlan, "totalDistanceKm" | "totalStops" | "stops" | "legs"> => {
+  let totalKm = 0;
+  let battery = params.startBatteryPercent;
+  const planned: PlanStop[] = [];
+  const legs = kms.map((km, i): PlanLeg => {
+    totalKm += km;
+    const arrivalBatteryPercent = round1(
+      clampPercent(battery - (km / params.fullRangeKm) * 100)
+    );
+    if (stops[i]) {
+      planned.push({
+        ...stops[i],
+        distanceFromPrevKm: round2(km),
+        cumulativeKm: round2(totalKm),
+        arrivalBatteryPercent,
+      });
+    }
+    battery = params.chargeToPercent;
+    return {
+      from: points[i],
+      to: points[i + 1],
+      distanceKm: round2(km),
+      arrivalBatteryPercent,
+    };
+  });
+  return {
+    totalDistanceKm: round2(totalKm),
+    totalStops: planned.length,
+    stops: planned,
+    legs,
+  };
+};
+
+/**
+ * The same plan by what was measured instead of what was estimated. Null when the car
+ * does not make it that way.
+ */
+export const measurePlan = (
+  params: PlanParams,
+  plan: TripPlan,
+  { legs, line }: { legs: RoadLeg[]; line: string }
+): TripPlan | null => {
+  const { usableStartKm, perStopUsableKm } = rangesOf(params);
+  if (legs.some(({ km }, i) => km > (i === 0 ? usableStartKm : perStopUsableKm))) {
+    return null;
+  }
+  const minutes = legs.map(({ hours }) => Math.round(hours * 60));
+  const points = [plan.legs[0].from, ...plan.legs.map(({ to }) => to)];
+  const measured = describeRoute(params, points, plan.stops, legs.map(({ km }) => km));
+  return {
+    ...plan,
+    ...measured,
+    legs: measured.legs.map((leg, i) => ({ ...leg, minutes: minutes[i] })),
+    road: { line, minutes: minutes.reduce((sum, n) => sum + n, 0) },
+  };
+};
 
 /**
  * Plans a range-aware trip: the fastest way to the destination that never touches the
@@ -193,18 +308,19 @@ const leastHours = (place: Place) => place.hours + place.toDestinationKm / SPEED
  * least it can still take). It finds a route whenever there is one.
  *
  * Pure: candidate stations are supplied by the caller (the controller does the geo
- * query). Returns a feasible plan or `{ feasible: false, reason }`.
+ * query), and so is what is known about the roads. Returns a feasible plan or
+ * `{ feasible: false, reason }`.
  */
 export const planTrip = (
   params: PlanParams,
-  stations: PlanStation[]
+  stations: PlanStation[],
+  roads: Roads = ESTIMATE
 ): TripPlan => {
   const {
     origin,
     destination,
     fullRangeKm,
     startBatteryPercent,
-    bufferPercent,
     chargeToPercent,
     allowedConnectorTypes,
     minPowerKW,
@@ -213,27 +329,34 @@ export const planTrip = (
 
   const percentFor = (km: number) => (km / fullRangeKm) * 100;
   const batteryKwh = (fullRangeKm * params.efficiencyKwhPer100Km) / 100;
-  const reserveKm = fullRangeKm * (bufferPercent / 100);
-  const usableStartKm = fullRangeKm * (startBatteryPercent / 100) - reserveKm;
-  const perStopUsableKm = fullRangeKm * (chargeToPercent / 100) - reserveKm;
+  const { usableStartKm, perStopUsableKm } = rangesOf(params);
   const start = placeAt(origin, "origin");
   const end = placeAt(destination, "destination");
-  const directDistanceKm = roadKm(start, end);
 
-  const base: Omit<TripPlan, "feasible" | "reason"> = {
-    directDistanceKm: round2(directDistanceKm),
-    totalDistanceKm: 0,
-    totalStops: 0,
-    reserveKm: round2(reserveKm),
-    usableStartKm: round2(usableStartKm),
-    perStopUsableKm: round2(perStopUsableKm),
-    stops: [],
-    legs: [],
-  };
-  const infeasible = (reason: string): TripPlan => ({ ...base, feasible: false, reason });
+  const measuredFrom = new Map<string, Map<string, RoadLeg>>();
+  for (const { from, to, ...leg } of roads.measured) {
+    const known = measuredFrom.get(keyOf(from)) ?? new Map<string, RoadLeg>();
+    measuredFrom.set(keyOf(from), known.set(keyOf(to), leg));
+  }
+  const estimateKm = (from: Place, to: Place) =>
+    sphereKm(from.sphere, to.sphere) * roads.factor;
+  const estimatedDirectKm = estimateKm(start, end);
+
+  /** The least a trip through this place can take. */
+  const leastHours = (place: Place) =>
+    place.hours +
+    (roads.measured.length
+      ? place.toDestinationKm / roads.factor / TOP_SPEED_KMH
+      : place.toDestinationKm / roads.speedKmh);
+
+  const base = noRoute(
+    params,
+    measuredFrom.get(start.key)?.get(end.key)?.km ?? estimatedDirectKm
+  );
+  const infeasible = (reason: string): TripPlan => ({ ...base, reason });
 
   // Trivial: same place.
-  if (directDistanceKm === 0) {
+  if (estimatedDirectKm === 0) {
     return { ...base, feasible: true };
   }
   // Can we even leave the origin toward anything useful?
@@ -251,10 +374,26 @@ export const planTrip = (
       { lat: station.lat, lng: station.lng },
       station.name ?? station.id
     );
-    place.toDestinationKm = roadKm(place, end);
-    const detourKm = roadKm(start, place) + place.toDestinationKm - directDistanceKm;
+    place.toDestinationKm = estimateKm(place, end);
+    const detourKm =
+      estimateKm(start, place) + place.toDestinationKm - estimatedDirectKm;
     if (detourKm > maxDetourKm) continue;
-    place.stop = { station, connector, detourKm };
+    place.unreliable = isUnreliable(station);
+    place.stop = {
+      station: {
+        id: station.id,
+        name: station.name,
+        address: station.address,
+        operator: station.operator,
+        lat: station.lat,
+        lng: station.lng,
+        ...station.trust,
+      },
+      connectorType: connector.type,
+      powerKW: connector.powerKW,
+      detourKm: round2(detourKm),
+      departBatteryPercent: round1(chargeToPercent),
+    };
     places.push(place);
   }
 
@@ -264,18 +403,20 @@ export const planTrip = (
     here.settled = true;
     const usableKm = here === start ? usableStartKm : perStopUsableKm;
     const battery = here === start ? startBatteryPercent : chargeToPercent;
+    const measured = measuredFrom.get(here.key);
     let best: Place | null = null;
     for (const next of places) {
       if (next.settled) continue;
-      const km = roadKm(here, next);
+      const leg = measured?.get(next.key);
+      const km = leg?.km ?? estimateKm(here, next);
       if (km <= usableKm) {
-        let hours = here.hours + km / SPEED_KMH;
+        let hours = here.hours + (leg?.hours ?? km / roads.speedKmh);
         if (next.stop) {
           const missing = chargeToPercent - (battery - percentFor(km));
           hours +=
-            (isUnreliable(next.stop.station) ? UNRELIABLE_STOP_HOURS : STOP_HOURS) +
+            (next.unreliable ? UNRELIABLE_STOP_HOURS : STOP_HOURS) +
             ((Math.max(0, missing) / 100) * batteryKwh) /
-              Math.min(next.stop.connector.powerKW, MOST_KW);
+              Math.min(next.stop.powerKW, MOST_KW);
         }
         if (hours < next.hours) {
           next.hours = hours;
@@ -303,51 +444,14 @@ export const planTrip = (
     route.unshift(place);
   }
 
-  const stops: PlanStop[] = [];
-  const legs: PlanLeg[] = [];
-  let totalKm = 0;
-  let battery = startBatteryPercent;
-  route.slice(1).forEach((to, i) => {
-    const from = route[i];
-    totalKm += to.legKm;
-    const arrivalBatteryPercent = round1(
-      clampPercent(battery - percentFor(to.legKm))
-    );
-    legs.push({
-      from: { ...from.point, label: from.label },
-      to: { ...to.point, label: to.label },
-      distanceKm: round2(to.legKm),
-      arrivalBatteryPercent,
-    });
-    if (!to.stop) return;
-    const { station, connector, detourKm } = to.stop;
-    stops.push({
-      station: {
-        id: station.id,
-        name: station.name,
-        address: station.address,
-        operator: station.operator,
-        lat: station.lat,
-        lng: station.lng,
-        ...station.trust,
-      },
-      connectorType: connector.type,
-      powerKW: connector.powerKW,
-      distanceFromPrevKm: round2(to.legKm),
-      cumulativeKm: round2(totalKm),
-      detourKm: round2(detourKm),
-      arrivalBatteryPercent,
-      departBatteryPercent: round1(chargeToPercent),
-    });
-    battery = chargeToPercent;
-  });
-
   return {
     ...base,
     feasible: true,
-    totalDistanceKm: round2(totalKm),
-    totalStops: stops.length,
-    stops,
-    legs,
+    ...describeRoute(
+      params,
+      route.map(({ point }) => point),
+      route.flatMap(({ stop }) => stop ?? []),
+      route.slice(1).map(({ legKm }) => legKm)
+    ),
   };
 };

@@ -28,7 +28,7 @@ The frontend authenticates against this API using session cookies and subscribes
 
 **Reservations, trips & vehicles**
 - Connector-port reservations with booking-window rules, capacity/overlap enforcement, and availability lookups.
-- Range-aware trip planner: finds the fastest route, driving and charging together, with stops based on battery, buffer, detour, connector, and power constraints (stateless plan or saved trip). Distances are estimates: a straight line times 1.4.
+- Range-aware trip planner: finds the fastest route, driving and charging together, with stops based on battery, buffer, detour, connector, and power constraints (stateless plan or saved trip). Distances are estimates, a straight line times 1.4, unless `ROUTING_URL` names a server that knows the roads: then each part of the route is checked against the real distance, and the answer has the road to draw and the time to drive.
 - Per-user vehicle garage (max 3) with active-vehicle selection. The battery level is what the driver last typed or a charge reached, with when that was.
 - Charging history as an immutable, denormalized record of every finished session, with what was delivered and what it cost, and the total of a month.
 - Prices per speed, and an optional service fee per session for fast and ultra fast charging. The fee is part of the ticket's price from the moment it is quoted.
@@ -190,6 +190,14 @@ node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 | `NOMINATIM_URL` | No | Another server that speaks the same language, such as your own | `https://nominatim.openstreetmap.org` |
 
 > All searches together go out at one a second, and an answer is kept for a day. This is counted per process.
+
+**Distances by road (optional)**
+
+| Name | Required? | Description | Default |
+|---|---|---|---|
+| `ROUTING_URL` | No | A server with [OSRM](https://project-osrm.org), up to the part before `/route/v1`. Without it distances are estimates | (empty) |
+
+> `https://routing.openstreetmap.de/routed-car` is free for everybody, under [conditions](https://www.fossgis.de/arbeitsgruppen/osm-server/nutzungsbedingungen/). The app keeps to one question a second and ten a minute, says who is asking (`NOMINATIM_USER_AGENT`), and shows the link to repair the map. **What is left to you: an email address on the page where people can reach you.** Where a trip starts and ends is sent to that server, without who is asking.
 
 **Forgotten passwords** (an email with a link; without all three, nobody can ask for one)
 

@@ -7,9 +7,9 @@ import Station, { SAMPLE_STATIONS } from "../models/station";
 import Vehicle from "../models/vehicle";
 import Trip from "../models/trip";
 import { haversineKm, isValidLatLng, type LatLng } from "../utils/geo";
+import { planByRoad } from "../services/plan-by-road";
 import { realStations } from "../services/real-stations";
 import {
-  planTrip,
   deriveRangeKm,
   TRIP_DEFAULTS,
   type PlanStation,
@@ -301,6 +301,7 @@ const buildPlanResponse = (inputs: ResolvedInputs, plan: TripPlan) => ({
   perStopUsableKm: plan.perStopUsableKm,
   stops: plan.stops,
   legs: plan.legs,
+  ...(plan.road ? { road: plan.road } : {}),
 });
 
 const runPlan = async (
@@ -328,7 +329,7 @@ const runPlan = async (
             inputs.maxDetourKm
           );
 
-  const plan = planTrip(
+  const plan = await planByRoad(
     {
       origin: inputs.origin,
       destination: inputs.destination,
@@ -349,6 +350,9 @@ const runPlan = async (
 
 /**
  * Computes a range-aware trip plan (stateless — nothing is saved).
+ *
+ * With ROUTING_URL set, the distances are those of the road, and the plan has a `road` to
+ * draw and `minutes` to drive. Otherwise they are estimates.
  *
  * @authentication Required.
  * @body origin{lat,lng}, destination{lat,lng}, and either vehicleId or rangeKm; optional

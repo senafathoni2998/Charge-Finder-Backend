@@ -2,6 +2,7 @@ import { planTripHandler, saveTrip } from "../controllers/trip-controllers";
 import Station from "../models/station";
 import Trip from "../models/trip";
 import { forgetRealStations } from "../services/real-stations";
+import * as roadSearch from "../services/road-search";
 import type { TripPlan } from "../services/trip-planner-service";
 import {
   call,
@@ -37,6 +38,39 @@ const plan = async (over: Record<string, unknown> = {}) => {
   expect(status).toBe(200);
   return (body as { plan: TripPlan }).plan;
 };
+
+// See plan-by-road.test.ts for how it is planned then.
+it("goes by the road when there is a server that knows it", async () => {
+  await stationAt(190, { name: "Halfway" });
+  const line = "_p~iF~ps|U";
+  const findRoad = jest
+    .spyOn(roadSearch, "findRoad")
+    .mockImplementation(async (points) => ({
+      line,
+      legs: points.slice(1).map(() => ({ km: 170, hours: 2.5 })),
+    }));
+  try {
+    // By road it is shorter than the estimate, so nothing has to be charged on the way.
+    const measured = await plan();
+    expect(measured).toMatchObject({
+      feasible: true,
+      totalStops: 0,
+      totalDistanceKm: 170,
+      road: { line, minutes: 150 },
+      legs: [{ minutes: 150 }],
+    });
+
+    const { status, body } = await call(saveTrip, {
+      user: await makeUser(),
+      body: { origin: place(0), destination: place(330), rangeKm: 300 },
+    });
+    expect(status).toBe(201);
+    expect(body).toMatchObject({ plan: measured });
+    expect(await Trip.findOne().lean()).toMatchObject({ totalDistanceKm: 170, totalStops: 0 });
+  } finally {
+    findRoad.mockRestore();
+  }
+});
 
 // Somebody who follows that plan arrives with an empty battery at a closed charger.
 it("never sends anybody to a station that is offline", async () => {

@@ -20,6 +20,12 @@ const envSource: NodeJS.ProcessEnv = isTest
 const positiveInt = (fallback: number) =>
   z.coerce.number().int().positive().catch(fallback);
 
+/** The address of a page or a server. Set to nothing it is not set. */
+const optionalUrl = z.preprocess(
+  (value) => value || undefined,
+  z.url({ protocol: /^https?$/ }).optional(),
+);
+
 const envSchema = z.object({
   NODE_ENV: z.string().optional(),
   PORT: positiveInt(5000),
@@ -60,12 +66,11 @@ const envSchema = z.object({
   // Place search
   NOMINATIM_URL: z.string().optional(),
   NOMINATIM_USER_AGENT: z.string().optional(),
+  // Distances by road
+  ROUTING_URL: optionalUrl,
 
   // Email with a link for a new password
-  APP_URL: z.preprocess(
-    (value) => value || undefined,
-    z.url({ protocol: /^https?$/ }).optional(),
-  ),
+  APP_URL: optionalUrl,
   EMAIL_API_KEY: z.string().optional(),
   EMAIL_FROM: z.string().optional(),
   EMAIL_API_URL: z.string().optional(),
@@ -129,6 +134,8 @@ export const config = {
     url: env.NOMINATIM_URL || "https://nominatim.openstreetmap.org",
     userAgent: env.NOMINATIM_USER_AGENT || "ev-station-map",
   },
+  // A server with OSRM, for distances by road. Without one they are estimates.
+  routing: { url: env.ROUTING_URL?.replace(/\/+$/, "") },
 
   // Where people open the app, for the links in an email.
   appUrl: env.APP_URL,
