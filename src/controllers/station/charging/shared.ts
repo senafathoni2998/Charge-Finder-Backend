@@ -31,8 +31,4 @@ const QUOTE_FAILURES: Record<QuoteFailureReason, { message: string; code: number
 const quoteRefusal = (reason: QuoteFailureReason) =>
   new HttpError(QUOTE_FAILURES[reason].message, QUOTE_FAILURES[reason].code);
 
-/** A refusal of our own as it is, anything else as "it failed". */
-const toHttpError = (err: unknown, failure: string) =>
-  err instanceof HttpError ? err : new HttpError(failure, 500);
-
-export { BUSY_HERE, quoteRefusal, resolveConnectorType, toHttpError };
+export { BUSY_HERE, quoteRefusal, resolveConnectorType };

@@ -124,6 +124,9 @@ const stationSchema = new Schema({
   trustScore: { type: Number, default: null, min: 0, max: 100 },
   trustSampleCount: { type: Number, default: 0, min: 0 },
   trustUpdatedAt: { type: Date },
+  // Raised with every reservation, so that two at the same time cannot both miss the
+  // other one (see controllers/reservation-controllers.ts). Nobody reads it.
+  reservationSeq: { type: Number, select: false },
   // GeoJSON point for 2dsphere geo-queries ($geoNear). Kept in sync with lat/lng.
   location: { type: pointSchema, index: "2dsphere", default: undefined },
 });

@@ -30,7 +30,15 @@ const stationsAround = ({ center, radiusKm }: NearbyCell) =>
     { $limit: MAX_NEARBY_STATIONS },
     // Only the station page shows the photos, and they are most of a station's size.
     // The list does need `notes`: the app finds out from there what is a demo station.
-    { $project: { photos: 0, location: 0, __v: 0, distanceMeters: 0 } },
+    {
+      $project: {
+        photos: 0,
+        location: 0,
+        reservationSeq: 0,
+        __v: 0,
+        distanceMeters: 0,
+      },
+    },
   ]);
 
 /**

@@ -1,4 +1,4 @@
-import { Types } from "mongoose";
+import { Types, type ClientSession } from "mongoose";
 
 import Reservation from "../models/reservation";
 import type { ConnectorType } from "../models/station";
@@ -99,37 +99,58 @@ export const getConnectorPorts = (
   if (!Array.isArray(connectors)) {
     return null;
   }
-  const match = connectors.find(
+  // One type can have several rows, each with a power of its own.
+  const rows = connectors.filter(
     (c) => c && typeof c === "object" && (c as { type?: unknown }).type === connectorType
   );
-  const ports = (match as { ports?: unknown } | undefined)?.ports;
-  return typeof ports === "number" ? ports : null;
+  return rows.length
+    ? rows.reduce((sum, { ports }) => sum + (typeof ports === "number" ? ports : 0), 0)
+    : null;
 };
 
 /**
- * Count of ACTIVE reservations for a station+connector whose window overlaps
- * [start, end). Optionally excludes one reservation id (used when re-checking on an
- * update). This is the capacity gate: a new booking is allowed only while this count
- * is below the connector's port count.
+ * How many of these reservations are there at the same time, at the busiest moment of
+ * [start, end). Two that follow each other only need one port.
  */
-export const countOverlappingReservations = async (
+export const peakReservations = (
+  reservations: { startTime: Date; endTime: Date }[],
+  start: Date,
+  end: Date
+): number => {
+  const heldAt = (moment: Date) =>
+    reservations.filter(({ startTime, endTime }) => startTime <= moment && moment < endTime)
+      .length;
+  // It only ever gets busier when one starts.
+  const moments = reservations
+    .map(({ startTime }) => startTime)
+    .filter((moment) => moment > start && moment < end);
+  return Math.max(...[start, ...moments].map(heldAt));
+};
+
+/**
+ * The most ports of this type that others hold at the same time within [start, end). A
+ * new booking fits as long as this is below the number of ports.
+ */
+export const countReservedPorts = async (
   stationId: string,
   connectorType: ConnectorType,
   start: Date,
   end: Date,
-  excludeId?: string
-): Promise<number> => {
-  const filter: Record<string, unknown> = {
-    station: stationId,
-    connectorType,
-    status: "ACTIVE",
-    ...overlapWindow(start, end),
-  };
-  if (excludeId) {
-    filter._id = { $ne: excludeId };
-  }
-  return Reservation.countDocuments(filter);
-};
+  session?: ClientSession
+): Promise<number> =>
+  peakReservations(
+    await Reservation.find({
+      station: stationId,
+      connectorType,
+      status: "ACTIVE",
+      ...overlapWindow(start, end),
+    })
+      .select({ startTime: 1, endTime: 1 })
+      .session(session ?? null)
+      .lean(),
+    start,
+    end
+  );
 
 /**
  * Whether the user already holds an ACTIVE reservation overlapping [start, end) (at any
@@ -139,17 +160,13 @@ export const userHasOverlappingReservation = async (
   userId: string,
   start: Date,
   end: Date,
-  excludeId?: string
+  session?: ClientSession
 ): Promise<boolean> => {
-  const filter: Record<string, unknown> = {
+  const existing = await Reservation.exists({
     user: userId,
     status: "ACTIVE",
     ...overlapWindow(start, end),
-  };
-  if (excludeId) {
-    filter._id = { $ne: excludeId };
-  }
-  const existing = await Reservation.exists(filter);
+  }).session(session ?? null);
   return Boolean(existing);
 };
 

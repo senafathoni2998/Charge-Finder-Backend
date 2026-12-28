@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from "express";
 import { validationResult } from "express-validator";
 import mongoose, { type ClientSession } from "mongoose";
 
-import HttpError from "../../../models/http-error";
+import HttpError, { toHttpError } from "../../../models/http-error";
 import Station from "../../../models/station";
 import ChargingTicket from "../../../models/charging-ticket";
 import Vehicle from "../../../models/vehicle";
@@ -25,7 +25,7 @@ import {
   isChargingSpeedSupported,
   resolveChargingSpeed,
 } from "../station-charging-helpers";
-import { BUSY_HERE, resolveConnectorType, toHttpError } from "./shared";
+import { BUSY_HERE, resolveConnectorType } from "./shared";
 
 const BUSY_ELSEWHERE =
   "You already have a charging session in progress at another station.";

@@ -162,10 +162,12 @@ export const call = async (
     user,
     body = {},
     params = {},
+    query = {},
   }: {
     user?: { _id: Types.ObjectId };
     body?: Record<string, unknown>;
     params?: Record<string, unknown>;
+    query?: Record<string, unknown>;
   },
 ) => {
   let answer: { status: number; body: any } | null = null;
@@ -180,7 +182,7 @@ export const call = async (
     if (!(err instanceof HttpError)) throw err;
     answer = { status: err.code, body: { message: err.message } };
   };
-  const req = { user: user && { id: String(user._id) }, body, params, query: {} };
+  const req = { user: user && { id: String(user._id) }, body, params, query };
   await handler(req as never, res as never, next as never);
   if (!answer) throw new Error("The controller did not answer.");
   return answer as { status: number; body: any };

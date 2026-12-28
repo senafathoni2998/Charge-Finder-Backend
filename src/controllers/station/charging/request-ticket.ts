@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from "express";
 import { validationResult } from "express-validator";
 import mongoose, { type ClientSession } from "mongoose";
 
-import HttpError from "../../../models/http-error";
+import HttpError, { toHttpError } from "../../../models/http-error";
 import Station from "../../../models/station";
 import User from "../../../models/user";
 import ChargingTicket from "../../../models/charging-ticket";
@@ -14,7 +14,7 @@ import {
   isChargingSpeedSupported,
   resolveChargingSpeed,
 } from "../station-charging-helpers";
-import { BUSY_HERE, quoteRefusal, resolveConnectorType, toHttpError } from "./shared";
+import { BUSY_HERE, quoteRefusal, resolveConnectorType } from "./shared";
 
 type TicketRequest = {
   userId: string;
