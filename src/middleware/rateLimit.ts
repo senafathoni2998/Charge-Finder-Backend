@@ -1,9 +1,10 @@
-import { isIPv6 } from "net";
+import { isIP, isIPv6 } from "net";
 import type { Request, Response, NextFunction } from "express";
 
 import { limiterClient } from "../session/redis";
 import { config } from "../config";
 import { logger } from "../logger";
+import { isCloudflare } from "../utils/cloudflare";
 
 const RATE_LIMIT_WINDOW_MS = config.rateLimit.windowMs;
 const RATE_LIMIT_MAX = config.rateLimit.max;
@@ -42,19 +43,36 @@ const MAX_IDENTITY_LENGTH = 320;
 const keyOfName = (identity: string) => `id:${identity.trim().toLowerCase()}`;
 
 /**
- * Where a request came from, as far as that says anything about who sent it.
- *
- * An IPv6 connection comes with a whole range of addresses, and can use another one for
- * every request. The first half is the same for everybody in one home.
+ * The address of the visitor.
  *
  * req.ip, not the raw header. Express already derives req.ip from the proxy
  * chain according to `trust proxy` (set in app.ts). Reading X-Forwarded-For
  * directly took its LEFTMOST entry — and since proxies APPEND to the right,
  * that entry is entirely caller-supplied. A single header therefore minted a
  * fresh counter per request, which defeated the limiters that matter most.
+ *
+ * Cloudflare calls for its visitors, and names them in a header of its own. It refuses a
+ * visitor who sends that header, but whoever calls us directly can write anything in it.
+ * So can somebody's program that runs at Cloudflare, which it marks with "cf-worker".
  */
-export const addressOf = (req: Pick<Request, "ip">) => {
+const visitorOf = (req: Pick<Request, "ip" | "headers">) => {
   const ip = req.ip || "unknown";
+  if (!isCloudflare(ip) || req.headers["cf-worker"] !== undefined) {
+    return ip;
+  }
+
+  const visitor = req.headers["cf-connecting-ip"];
+  return typeof visitor === "string" && isIP(visitor) ? visitor : ip;
+};
+
+/**
+ * Where a request came from, as far as that says anything about who sent it.
+ *
+ * An IPv6 connection comes with a whole range of addresses, and can use another one for
+ * every request. The first half is the same for everybody in one home.
+ */
+export const addressOf = (req: Pick<Request, "ip" | "headers">) => {
+  const ip = visitorOf(req);
   // An IPv4 address can be written as IPv6 too, with the dots still in it.
   if (!isIPv6(ip) || ip.includes(".")) {
     return ip;

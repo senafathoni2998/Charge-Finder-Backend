@@ -53,6 +53,7 @@ import { forgetWrongPasswords } from "../../middleware/loginRateLimit";
 const LIMIT = config.rateLimit.signupMax;
 const HOME = "198.51.100.1";
 const CAFE = "198.51.100.2";
+const CLOUDFLARE = "172.68.10.20";
 
 let server: http.Server;
 
@@ -87,13 +88,19 @@ afterAll(async () => {
 
 beforeEach(() => mockRedis.counts.clear());
 
-type Sender = { from: string; signedInAs?: string; passwordStamp?: number };
+type Sender = {
+  from: string;
+  /** For whom Cloudflare calls. */
+  visitor?: string;
+  signedInAs?: string;
+  passwordStamp?: number;
+};
 
 const send = async (
   method: string,
   path: string,
   body: object,
-  { from, signedInAs, passwordStamp }: Sender,
+  { from, visitor, signedInAs, passwordStamp }: Sender,
 ) => {
   const { port } = server.address() as AddressInfo;
   const response = await fetch(`http://127.0.0.1:${port}${path}`, {
@@ -101,6 +108,7 @@ const send = async (
     headers: {
       "content-type": "application/json",
       "x-forwarded-for": from,
+      ...(visitor ? { "cf-connecting-ip": visitor } : {}),
       ...(signedInAs ? { "x-signed-in-as": signedInAs } : {}),
       ...(passwordStamp ? { "x-password-stamp": String(passwordStamp) } : {}),
     },
@@ -290,6 +298,20 @@ describe("signing in", () => {
     // Or somebody could start over with an account of their own.
     await forgetWrongPasswords("orang0@example.com", { ip: CAFE } as Request);
     expect(await signIn("orang0@example.com", CAFE)).toBe(429);
+  });
+
+  // Every visitor came from an address of Cloudflare, and one who kept guessing kept all
+  // the others out who came through the same one.
+  it("counts a visitor, not Cloudflare that calls for them", async () => {
+    const guessFrom = (visitor: string, email: string) =>
+      post("/login", { email, password: "tebakan" }, { from: CLOUDFLARE, visitor });
+
+    for (let i = 0; i < 20 * LIMIT; i += 1) {
+      expect(await guessFrom(CAFE, `orang${i}@example.com`)).toBe(401);
+    }
+
+    expect(await guessFrom(CAFE, "lain@example.com")).toBe(429);
+    expect(await guessFrom(HOME, "lain@example.com")).toBe(401);
   });
 
   // A whole town can share one address on a mobile network.
