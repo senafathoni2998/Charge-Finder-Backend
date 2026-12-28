@@ -370,6 +370,7 @@ describe("admin-controllers", () => {
   describe("changing a password as admin", () => {
     const change = async (body: object, account: string) => {
         const session: any = {
+            cookie: {},
             regenerate: jest.fn((done) => done()),
             save: jest.fn((done) => done())
         };

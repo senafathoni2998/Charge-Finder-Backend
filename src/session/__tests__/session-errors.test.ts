@@ -89,3 +89,21 @@ describe("the map, for somebody who is signed in", () => {
     expect(body.map).toHaveLength(MAP.length);
   });
 });
+
+describe("how long somebody stays signed in", () => {
+  // It ended a day after signing in, also for somebody who was in the middle of something.
+  it("starts over with everything they do", async () => {
+    const { response } = await ask("/map");
+    expect(response.headers.getSetCookie()).toEqual([
+      expect.stringMatching(/^sid=.+; Expires=/),
+    ]);
+  });
+
+  // A cookie would keep every cache on the way from holding on to the map.
+  it("gives a guest nothing to hold on to", async () => {
+    const { port } = server.address() as AddressInfo;
+    const response = await fetch(`http://127.0.0.1:${port}/map`);
+    await response.arrayBuffer();
+    expect(response.headers.getSetCookie()).toEqual([]);
+  });
+});

@@ -205,6 +205,7 @@ describe("profile-controllers", () => {
     describe("other devices", () => {
         const change = async (regenerate: jest.Mock) => {
             req.body = { currentPassword: "pw", newPassword: "new" };
+            req.session.cookie = {};
             req.session.regenerate = regenerate;
             req.session.save = jest.fn((done) => done());
             const user: any = { id: "u1", name: "Budi", password: "hashed" };

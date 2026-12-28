@@ -14,7 +14,7 @@ The frontend authenticates against this API using session cookies and subscribes
 ## Features
 
 **Auth & accounts**
-- Session-cookie authentication over Redis (`connect-redis`), with session regeneration on login/signup to prevent fixation.
+- Session-cookie authentication over Redis (`connect-redis`), with session regeneration on login/signup to prevent fixation. A session ends 30 days after it was last used, that of an admin after one day, and all of them when the password changes.
 - Passwords hashed with bcrypt (12 salt rounds). A JWT is also issued on login/signup for the client to hold, though server-side authorization is session-based.
 - Role-based access (`user` / `admin`), with a dedicated admin-only signup and user-management surface.
 - Multipart profile-image upload with MIME/size validation; replaced images are cleaned up on disk.

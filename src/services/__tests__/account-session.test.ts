@@ -142,6 +142,7 @@ describe("checkAccount", () => {
 describe("startSession", () => {
   const request = (fail?: "regenerate" | "save") => {
     const fresh: Record<string, unknown> = {
+      cookie: {},
       save: jest.fn((done: (err?: Error) => void) =>
         done(fail === "save" ? new Error("redis") : undefined),
       ),
@@ -173,6 +174,16 @@ describe("startSession", () => {
     expect(fresh.user).toEqual({ id: "u1", username: "Budi", role: "admin" });
     expect(fresh.passwordStamp).toBe(CHANGED.getTime());
     expect(fresh.save).toHaveBeenCalled();
+  });
+
+  // Whoever finds the phone of an admin gets everybody's accounts with it.
+  it.each([
+    ["user", 30],
+    ["admin", 1],
+  ] as const)("lasts for as long as a %s stays away: %i days", async (role, days) => {
+    const { req, fresh } = request();
+    await startSession(req, { id: "u1", name: "Budi", role });
+    expect(fresh.cookie).toEqual({ maxAge: days * 24 * 60 * 60 * 1000 });
   });
 
   it("makes a session that checkAccount accepts, also for a password never changed", async () => {

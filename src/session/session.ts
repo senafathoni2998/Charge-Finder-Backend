@@ -17,6 +17,9 @@ const withSession = session({
   secret: config.sessionSecret,
   resave: false,
   saveUninitialized: false,
+  // Everything that somebody does starts their time over. See account-session.ts for how
+  // long that is.
+  rolling: true,
   proxy: config.isProduction,
   cookie: {
     httpOnly: true,

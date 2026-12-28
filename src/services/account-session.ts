@@ -88,6 +88,12 @@ export const checkAccount = async (
   };
 };
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** How long somebody can stay away without having to sign in again. */
+const maxAgeFor = (role: SessionUser["role"]) =>
+  role === "admin" ? DAY_MS : 30 * DAY_MS;
+
 type SignedInAccount = {
   id: string;
   name: string;
@@ -104,11 +110,9 @@ export const startSession = async (
     req.session.regenerate((err) => (err ? reject(err) : resolve()));
   });
 
-  req.session.user = {
-    id: account.id,
-    username: account.name,
-    role: account.role ?? "user",
-  };
+  const role = account.role ?? "user";
+  req.session.user = { id: account.id, username: account.name, role };
+  req.session.cookie.maxAge = maxAgeFor(role);
   req.session.passwordStamp = stampOf(account.passwordChangedAt);
 
   await new Promise<void>((resolve, reject) => {
