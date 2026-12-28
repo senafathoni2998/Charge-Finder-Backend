@@ -4,6 +4,7 @@ import mongoose, { type ClientSession } from "mongoose";
 
 import HttpError, { toHttpError } from "../models/http-error";
 import Station from "../models/station";
+import User from "../models/user";
 import Vehicle from "../models/vehicle";
 import Reservation from "../models/reservation";
 import type { ConnectorType } from "../models/station";
@@ -96,6 +97,23 @@ const book = async (
     if (!carHasConnector(vehicle, connectorType)) {
       throw new HttpError("This vehicle doesn't have the selected connector.", 422);
     }
+  }
+
+  // Before their other reservations are looked at, for the same reason: they may be booking
+  // somewhere else at the same time. An admin may also have suspended or deleted the account
+  // since the request came in.
+  const account = await User.findByIdAndUpdate(
+    userId,
+    { $inc: { reservationSeq: 1 } },
+    { session }
+  )
+    .select("status")
+    .lean();
+  if (!account) {
+    throw new HttpError("Authentication required.", 401);
+  }
+  if (account.status === "suspended") {
+    throw new HttpError("This account is suspended.", 403);
   }
 
   if (await userHasOverlappingReservation(userId, start, end, session)) {

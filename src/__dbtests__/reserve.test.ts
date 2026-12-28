@@ -1,3 +1,4 @@
+import { deleteUser, getUsers, updateUser } from "../controllers/admin-controllers";
 import {
   cancelReservation,
   createReservation,
@@ -6,8 +7,11 @@ import {
 } from "../controllers/reservation-controllers";
 import Reservation from "../models/reservation";
 import Station from "../models/station";
+import User from "../models/user";
+import Vehicle from "../models/vehicle";
 import { findNearbyStations } from "../services/nearby-stations";
 import {
+  afterNextRead,
   call,
   connector,
   makeStation,
@@ -97,6 +101,15 @@ describe("reserving a slot", () => {
     );
   });
 
+  // Neither saw the other one, because they are about different stations.
+  it("does so once when somebody books at two stations at the same moment", async () => {
+    const [user, here, there] = [await makeUser(), await makeStation(), await makeStation()];
+
+    const answers = await Promise.all([reserve(user, here), reserve(user, there)]);
+
+    expect(answers.map(({ status }) => status).sort()).toEqual([201, 409]);
+  });
+
   // They were added up, although nobody needs both at the same time.
   it("takes one port for slots that follow each other", async () => {
     const station = await makeStation({ connectors: [connector("CCS2", 2, 2)] });
@@ -168,7 +181,7 @@ describe("reserving a slot", () => {
     });
   });
 
-  it("does not show how often a station was reserved", async () => {
+  it("does not show how often a station was reserved, or by whom", async () => {
     const user = await makeUser();
     const station = await makeStation({
       location: { type: "Point", coordinates: [106.8, -6.2] },
@@ -179,6 +192,9 @@ describe("reserving a slot", () => {
     expect(listed).toMatchObject({ name: station.name });
     expect(listed).not.toHaveProperty("reservationSeq");
     expect(await Station.findById(station._id).lean()).not.toHaveProperty("reservationSeq");
+    const { body } = await call(getUsers, { query: {} });
+    expect(body.users).toEqual([expect.objectContaining({ email: user.email })]);
+    expect(body.users[0]).not.toHaveProperty("reservationSeq");
   });
 });
 
@@ -206,6 +222,116 @@ describe("what is left of a station", () => {
     expect(await left(10, 11)).toMatchObject({ ports: 3, reserved: 1, available: 2 });
     expect(await left(10, 13)).toMatchObject({ ports: 3, reserved: 2, available: 1 });
     expect(await left(13, 14)).toMatchObject({ ports: 3, reserved: 0, available: 3 });
+  });
+});
+
+// They kept ports from others, for somebody who cannot sign in.
+describe("the reservations of somebody who is suspended", () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  const setStatus = (user: Person, status: string) =>
+    call(updateUser, { params: { userId: user.id }, body: { status } });
+
+  const statusesOf = async (user: Person) =>
+    (await Reservation.find({ user: user._id }).sort({ startTime: 1 }).lean()).map(
+      ({ status }) => status,
+    );
+
+  it("make room for somebody else, for good", async () => {
+    const station = await makeStation({ connectors: [connector("CCS2", 2, 2)] });
+    const [user, other, waiting] = await people(3);
+    await reserve(user, station);
+    await reserve(other, station);
+    expect((await reserve(waiting, station)).status).toBe(409);
+
+    expect((await setStatus(user, "suspended")).status).toBe(200);
+
+    expect((await reserve(waiting, station)).status).toBe(201);
+    expect(await statusesOf(other)).toEqual(["ACTIVE"]);
+    // Somebody else has the port by now.
+    await setStatus(user, "active");
+    expect(await statusesOf(user)).toEqual(["CANCELLED"]);
+  });
+
+  it("are cancelled when they are not over yet", async () => {
+    const [user, station] = [await makeUser(), await makeStation()];
+    const now = Date.now();
+    for (const [from, to] of [[-3, -2], [-1, 1], [2, 3]]) {
+      await Reservation.create({
+        user: user._id,
+        station: station._id,
+        connectorType: "CCS2",
+        startTime: now + from * 3_600_000,
+        endTime: now + to * 3_600_000,
+      });
+    }
+
+    await call(updateUser, { params: { userId: user.id }, body: { name: "Budi", status: "active" } });
+    expect(await statusesOf(user)).toEqual(["ACTIVE", "ACTIVE", "ACTIVE"]);
+
+    await setStatus(user, "suspended");
+    expect(await statusesOf(user)).toEqual(["ACTIVE", "CANCELLED", "CANCELLED"]);
+  });
+
+  it("stay when suspending fails", async () => {
+    const [user, station] = [await makeUser(), await makeStation()];
+    await reserve(user, station);
+    jest.spyOn(Reservation, "updateMany").mockImplementation(() => {
+      throw new Error("no database");
+    });
+
+    expect(await setStatus(user, "suspended")).toEqual({
+      status: 500,
+      body: { message: "Updating user failed, please try again." },
+    });
+    expect(await User.findById(user._id).lean()).toMatchObject({ status: "active" });
+  });
+
+  describe("at the very moment that they book", () => {
+    const active = () => Reservation.countDocuments({ status: "ACTIVE" });
+
+    it("are refused when that came first", async () => {
+      const [user, station] = [await makeUser(), await makeStation()];
+      const vehicle = await makeVehicle(user._id);
+      afterNextRead(Vehicle, "findById", () => setStatus(user, "suspended"));
+
+      expect(await reserve(user, station, [10, 11], { vehicleId: vehicle.id })).toEqual({
+        status: 403,
+        body: { message: "This account is suspended." },
+      });
+      expect(await active()).toBe(0);
+    });
+
+    // Both of them wait for a booking that is on its way.
+    it.each([
+      ["cancelled", (user: Person) => setStatus(user, "suspended")],
+      [
+        "deleted with their account",
+        async (user: Person) =>
+          call(deleteUser, {
+            user: await makeUser({ role: "admin" }),
+            params: { userId: user.id },
+          }),
+      ],
+    ])("are %s when the booking came first", async (_what, end) => {
+      const [user, station] = [await makeUser(), await makeStation()];
+      let ending: ReturnType<typeof end> | undefined;
+      afterNextRead(Reservation, "find", async () => {
+        ending = end(user);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      });
+
+      expect((await reserve(user, station)).status).toBe(201);
+      expect((await ending)?.status).toBe(200);
+      expect(await active()).toBe(0);
+    });
+
+    it("are refused for an account that was just deleted", async () => {
+      const [user, station] = [await makeUser(), await makeStation()];
+      await user.deleteOne();
+      expect((await reserve(user, station)).status).toBe(401);
+      expect(await active()).toBe(0);
+    });
   });
 });
 

@@ -339,7 +339,7 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 | GET | `/api/admin/station-issues` | admin | Stations with something that is probably wrong (reports, prices, ports, place), the worst first; at most 100, with how many there are |
 | GET | `/api/admin/users` | admin | List all users (passwords excluded) |
 | POST | `/api/admin/users` | admin | Create a user with a specified role (201) |
-| PATCH | `/api/admin/users/:userId` | admin | Update a user (multipart; email uniqueness enforced) |
+| PATCH | `/api/admin/users/:userId` | admin | Update a user (multipart; email uniqueness enforced). Suspending with `status` cancels their reservations that are not over yet |
 | DELETE | `/api/admin/users/:userId` | admin | Delete a user with their vehicles, tickets, charging history, reservations and trips; returns the port of a running session. Reviews and condition reports stay without a name, and the reports without the reporter's position |
 
 ### WebSocket — charging progress

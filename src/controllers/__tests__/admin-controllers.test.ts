@@ -25,8 +25,8 @@ jest.mock("mongoose", () => ({
   connection: { transaction: jest.fn() },
 }));
 
-// What deleting changes is tested against a real database, in
-// src/__dbtests__/delete-user.test.ts.
+// What deleting and suspending change is tested against a real database, in
+// src/__dbtests__/delete-user.test.ts and reserve.test.ts.
 jest.mock("../../models/charging-history", () => ({}));
 jest.mock("../../models/reservation", () => ({}));
 jest.mock("../../models/station-check-in", () => ({}));
@@ -97,7 +97,7 @@ describe("admin-controllers", () => {
     UserMock.findById.mockReset();
     validationResultMock.mockReset();
     bcryptHashMock.mockReset();
-    transactionMock.mockReset();
+    transactionMock.mockReset().mockImplementation((work) => work());
     deleteImageMock.mockReset();
     getImagePathMock.mockReset();
 

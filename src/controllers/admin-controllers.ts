@@ -154,6 +154,8 @@ const isOwnAccount = (req: Pick<Request, "user">, user: { id: string }) =>
  * @purpose Admin endpoint to modify user details including role, profile image, and password
  * @validates Checks email uniqueness if email is being changed
  * @security Re-hashes password if provided, validates role changes
+ * @behavior Suspending cancels the reservations that are not over yet. Activating the
+ *   account again does not bring them back
  * @imageHandling Supports profile image upload via multer, deletes old image on update
  * @params userId - User ID from URL params
  * @body name, region, email, role, password (all optional)
@@ -254,7 +256,17 @@ const updateUser = async (req: Request<{ userId: string }>, res: Response, next:
 
   // Save updated user to database
   try {
-    await user.save();
+    await mongoose.connection.transaction(async (session) => {
+      await user.save({ session });
+      if (status === "suspended") {
+        // They would keep ports from others, for somebody who cannot sign in.
+        await Reservation.updateMany(
+          { user: userId, status: "ACTIVE", endTime: { $gt: new Date() } },
+          { status: "CANCELLED" },
+          { session }
+        );
+      }
+    });
   } catch (err) {
     return next(
       isDuplicateKeyError(err)

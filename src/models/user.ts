@@ -17,6 +17,9 @@ const userSchema = new Schema({
   vehicles: [{ type: Types.ObjectId, ref: "Vehicle" }],
   tickets: [{ type: Types.ObjectId, ref: "ChargingTicket" }],
   image: { type: String },
+  // Raised with every reservation of this person, like the one of a station. Two at the same
+  // time, or one while the account is suspended or deleted, cannot miss each other then.
+  reservationSeq: { type: Number, select: false },
 });
 
 export default model("User", userSchema);
