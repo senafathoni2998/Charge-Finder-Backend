@@ -201,6 +201,72 @@ describe("who is counted", () => {
     expect(await countsFor(...claims)).toBe(1);
   });
 
+  // Cloudflare calls for everybody. The proxy behind it passes on where the call came
+  // from, so everybody who came in through the same address of Cloudflare shared one count.
+  describe("behind Cloudflare", () => {
+    const through = (ip: string, visitor?: string) => ({
+      ip,
+      headers: { "cf-connecting-ip": visitor },
+    });
+
+    it("is the visitor, whichever address Cloudflare calls from", async () => {
+      expect(
+        await countsFor(
+          through("172.68.10.20", "203.0.113.7"),
+          through("162.158.3.4", "203.0.113.7"),
+          through("::ffff:172.68.10.20", "203.0.113.7"),
+          through("2a06:98c0::1", "203.0.113.7"),
+        ),
+      ).toBe(1);
+      expect(keys()[0]).toContain("ip:203.0.113.7");
+      expect(await countsFor(through("172.68.10.20", "203.0.113.8"))).toBe(2);
+    });
+
+    it("is a whole home there too", async () => {
+      expect(
+        await countsFor(
+          through("172.68.10.20", "2001:db8:12:34::1"),
+          through("172.68.10.20", "2001:db8:12:34::2"),
+        ),
+      ).toBe(1);
+      expect(keys()[0]).toContain("ip:2001:db8:12:34::/64");
+    });
+
+    // Whoever knows where the server is can call it directly, and write down anybody.
+    it("is not whoever somebody else names", async () => {
+      expect(
+        await countsFor(
+          through("203.0.113.7", "10.0.0.1"),
+          through("203.0.113.7", "10.0.0.2"),
+        ),
+      ).toBe(1);
+      expect(keys()[0]).toContain("ip:203.0.113.7");
+    });
+
+    // Anybody can let a program of their own run at Cloudflare. One that calls us directly
+    // may name whoever it likes, but Cloudflare marks what it sends.
+    it("is not whoever a program that runs there names", async () => {
+      const program = (visitor: string) => ({
+        ip: "172.68.10.20",
+        headers: { "cf-connecting-ip": visitor, "cf-worker": "example.com" },
+      });
+
+      expect(await countsFor(program("10.0.0.1"), program("10.0.0.2"))).toBe(1);
+      expect(keys()[0]).toContain("ip:172.68.10.20");
+    });
+
+    it("is Cloudflare when it does not name an address", async () => {
+      expect(
+        await countsFor(
+          through("172.68.10.20"),
+          through("172.68.10.20", ""),
+          through("172.68.10.20", "a".repeat(50_000)),
+        ),
+      ).toBe(1);
+      expect(keys()[0]).toContain("ip:172.68.10.20");
+    });
+  });
+
   // One home has a whole range of them, and can send every request from another one.
   it("is a whole home, not one of its IPv6 addresses", async () => {
     expect(

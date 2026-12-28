@@ -176,7 +176,7 @@ node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 | `RATE_LIMIT_MAX` | No | General max requests per window per route | `60` |
 | `SIGNUP_RATE_LIMIT_WINDOW_MS` | No | Window (ms) for signups, login attempts, password changes and links for a new password | `3600000` |
 | `SIGNUP_RATE_LIMIT_MAX` | No | Max signups per IP address, wrong passwords per account from one address, and password changes per account, per window. From all addresses together an account gets 20 times as many wrong passwords, and so does one IP address for all accounts together. Also the links for a new password per email address; one IP address can ask for 4 times as many | `5` |
-| `TRUST_PROXY_HOPS` | No | How many proxies stand between the visitors and this server. The limits count by the address that follows from it | `1` |
+| `TRUST_PROXY_HOPS` | No | How many proxies stand between the visitors and this server, not counting Cloudflare. The limits count by the address that follows from it | `1` |
 
 **Place search** (used to plan trips and to add stations)
 
@@ -435,9 +435,11 @@ api.example.com {
 }
 ```
 
-Set `TRUST_PROXY_HOPS` to the number of proxies in front of the server: `1` here, `2` when a CDN stands in front of Caddy as well. With too few, all visitors share one rate limit; with too many, anybody can pretend to come from another address.
+Set `TRUST_PROXY_HOPS` to the number of proxies in front of the server, which is `1` here. With too few, all visitors share one rate limit; with too many, anybody can pretend to come from another address.
 
-Behind a CDN, Caddy also has to know the CDN's address ranges. Without them it passes on where the CDN called from, not the visitor, and all visitors share one rate limit whatever `TRUST_PROXY_HOPS` says:
+Cloudflare does not count. The server knows which addresses Cloudflare calls from (`src/utils/cloudflare.ts`), and takes the visitor from the `CF-Connecting-IP` header that comes with those requests.
+
+Any other CDN in front of Caddy does count, so set it to `2` there. Caddy then also has to know the CDN's address ranges. Without them it passes on where the CDN called from, not the visitor, and all visitors share one rate limit whatever `TRUST_PROXY_HOPS` says:
 
 ```
 {
