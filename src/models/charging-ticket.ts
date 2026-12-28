@@ -12,6 +12,9 @@ const chargingTicketSchema = new Schema(
       default: "NORMAL",
     },
     ticketKwh: { type: Number, min: 0 },
+    // The part of it that the battery had room for when charging began. The rest is
+    // paid for, but never delivered.
+    deliverableKwh: { type: Number, min: 0 },
     // The price this ticket was sold at, frozen when it was requested.
     //
     // Until this existed the only price in the system was computed in the browser
@@ -25,6 +28,8 @@ const chargingTicketSchema = new Schema(
     // of the same sale is how amounts drift apart.
     amountIdr: { type: Number, min: 0 },
     pricePerKwhIdr: { type: Number, min: 0 },
+    // The part of amountIdr that the station asks once per session.
+    serviceFeeIdr: { type: Number, min: 0 },
     quotedAt: { type: Date },
     targetBatteryPercent: { type: Number, min: 0, max: 100 },
     // Optional "notify me at this battery %" threshold (1–99). When the live

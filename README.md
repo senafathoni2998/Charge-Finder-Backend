@@ -29,7 +29,8 @@ The frontend authenticates against this API using session cookies and subscribes
 - Connector-port reservations with booking-window rules, capacity/overlap enforcement, and availability lookups.
 - Range-aware trip planner: finds the fastest route, driving and charging together, with stops based on battery, buffer, detour, connector, and power constraints (stateless plan or saved trip). Distances are estimates: a straight line times 1.4.
 - Per-user vehicle garage (max 3) with active-vehicle selection and simulated idle battery drain.
-- Charging history as an immutable, denormalized record of every finished session.
+- Charging history as an immutable, denormalized record of every finished session, with what was delivered and what it cost, and the total of a month.
+- Prices per speed, and an optional service fee per session for fast and ultra fast charging. The fee is part of the ticket's price from the moment it is quoted.
 
 **Platform**
 - Zod-validated, fail-fast configuration.
@@ -257,7 +258,7 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 | POST | `/api/stations/add-station` | admin | Create a station |
 | PATCH | `/api/stations/update-station` | admin | Update a station |
 | DELETE | `/api/stations/delete-station` | admin | Delete a station |
-| POST | `/api/stations/request-ticket` | auth | Create a `REQUESTED` charging ticket with a fixed price. `ticketKwh` is required. Replaces the caller's unused ticket for this station. 409 when the station is offline or has no usable price, while the caller is charging there, or when they hold a paid ticket for it |
+| POST | `/api/stations/request-ticket` | auth | Create a `REQUESTED` charging ticket with a fixed price. `ticketKwh` is required, and sold by the tenth. `expectedAmountIdr` is the price the caller was shown. Replaces the caller's unused ticket for this station. 409 when that is not the price any more, when the station is offline or has no usable price, while the caller is charging there, or when they hold a paid ticket for it |
 | POST | `/api/stations/start-charging` | auth | Start charging on a ticket; ticket, port and car change in one transaction; broadcasts `started`. One running session per account (409). The connector must be on the car (422). Optional `batteryPercent` (0-100) is the starting level and is saved to the car. A session takes at least 30 seconds |
 | PATCH | `/api/stations/charging-progress` | auth | Recompute progress; auto-finalizes at 100%; broadcasts `progress`/`completed` |
 | POST | `/api/stations/complete-charging` | auth | Finalize as `COMPLETED` once its time is up, 409 before that (or cancel at any time with `cancel:true`); broadcasts `completed` |
@@ -312,7 +313,7 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 | Method | Path | Auth | Description |
 |---|---|---|---|
 | GET | `/api/profile/` | auth | Current user's profile (password excluded) |
-| GET | `/api/profile/charging-history` | auth | Caller's charging sessions from the last 3 days |
+| GET | `/api/profile/charging-history` | auth | Caller's charging sessions from the last 3 days. With `from` and `to` (ISO times, at most 32 days, `to` not included): the latest 100 that ended in that time, and `total` of all of them: `sessions`, `deliveredKwh`, `amountIdr`, and `unpriced`, the number of sessions from before prices were kept |
 | PATCH | `/api/profile/update-password` | auth | Change password after verifying the current one |
 | PATCH | `/api/profile/update-profile` | auth | Update name/region/image (multipart) |
 

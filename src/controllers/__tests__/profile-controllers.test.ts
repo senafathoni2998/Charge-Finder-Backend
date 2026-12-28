@@ -21,6 +21,7 @@ jest.mock("bcryptjs", () => ({
 }));
 
 jest.mock("../../services/charging-history-service", () => ({
+  fetchChargingHistoryBetween: jest.fn(),
   fetchChargingHistoryForUser: jest.fn(),
 }));
 
@@ -315,6 +316,7 @@ describe("profile-controllers", () => {
 
           const mockHistory = [{ id: 1 }, { id: 2 }];
           fetchHistoryMock.mockResolvedValue(mockHistory);
+          req.query = {};
 
           await getChargingHistory(req, res as any, next);
 

@@ -115,6 +115,7 @@ describe("reconcileChargingTickets", () => {
   // deployment. The ceiling is the backstop that guarantees release.
   it("finalizes a session older than the staleness ceiling even below 100%", async () => {
     service.calculateChargingProgressPercent.mockReturnValue(12);
+    service.resolveChargingDurationMsForTicket.mockResolvedValue(9 * STALE_SESSION_CEILING_MS);
     findReturns([
       buildTicket({
         startedAt: new Date(Date.now() - STALE_SESSION_CEILING_MS - 60_000),
@@ -124,6 +125,8 @@ describe("reconcileChargingTickets", () => {
     const result = await reconcileChargingTickets();
 
     expect(service.finalizeChargingTicket).toHaveBeenCalled();
+    const [, , { endedAt }] = service.finalizeChargingTicket.mock.calls[0];
+    expect(endedAt.getTime()).toBeLessThanOrEqual(Date.now());
     expect(realtime.ensureChargingProgressTimer).not.toHaveBeenCalled();
     expect(result.finalized).toBe(1);
   });

@@ -158,6 +158,11 @@ const beginSession = async (request: StartRequest, session: ClientSession) => {
       ? null
       : Math.min(100, batteryPercent + percentFromKwh);
 
+  // An empty battery is the most room there can be, when the level is not known.
+  const roomKwh = vehicle.batteryCapacity
+    ? (vehicle.batteryCapacity * (100 - (batteryPercent ?? 0))) / 100
+    : Infinity;
+
   // Never less than the minimum. The level, the ticket and the capacity all come from
   // the driver, and a session that is over at once opens the station's reviews.
   // Without a level only the time for the ticket's kWh is known.
@@ -205,6 +210,9 @@ const beginSession = async (request: StartRequest, session: ClientSession) => {
     startedAt: new Date(),
     progressPercent: 0,
     chargingDurationMs,
+    deliverableKwh: ticket.ticketKwh
+      ? Math.min(ticket.ticketKwh, roomKwh)
+      : undefined,
     startingBatteryPercent: batteryPercent ?? undefined,
     targetBatteryPercent: targetBatteryPercent ?? undefined,
     notifyAtPercent,

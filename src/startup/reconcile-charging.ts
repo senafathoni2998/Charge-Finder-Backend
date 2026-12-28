@@ -53,8 +53,12 @@ const resolveId = (value: unknown): string | null => {
   return null;
 };
 
-const finalizeStranded = async (ticket: any, ticketId: string, userId: string) => {
-  const completedAt = new Date();
+const finalizeStranded = async (
+  ticket: any,
+  ticketId: string,
+  userId: string,
+  completedAt: Date
+) => {
   const payload = await buildChargingTicketPayload(ticket, {
     userId,
     stationId: resolveId(ticket.station) ?? "",
@@ -137,7 +141,9 @@ export const reconcileChargingTickets = async (): Promise<ReconcileResult> => {
       );
 
       if (progressPercent >= 100 || elapsedMs >= STALE_SESSION_CEILING_MS) {
-        await finalizeStranded(ticket, ticketId, userId);
+        // While nobody was looking, and not now: that can be another day.
+        const endedAt = Math.min(Date.now(), startedAt.getTime() + durationMs);
+        await finalizeStranded(ticket, ticketId, userId, new Date(endedAt));
         result.finalized += 1;
         continue;
       }

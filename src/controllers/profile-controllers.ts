@@ -1,9 +1,12 @@
 import type { Request, Response, NextFunction } from "express";
-import HttpError from "../models/http-error";
+import HttpError, { toHttpError } from "../models/http-error";
 
 import User from "../models/user";
 import { keepSignedIn } from "../services/account-session";
-import { fetchChargingHistoryForUser } from "../services/charging-history-service";
+import {
+  fetchChargingHistoryBetween,
+  fetchChargingHistoryForUser,
+} from "../services/charging-history-service";
 import {
   deletePublicImageFile,
   getPublicImagePathFromFile,
@@ -271,64 +274,67 @@ const profileUpdate = async (
   res.status(200).json({ message: "Profile updated successfully!" });
 };
 
-// Configuration constant: Number of days of history to retrieve
-// Set to 3 days - can be adjusted for more/less history
-// Higher values = more data but slower queries
-const CHARGING_HISTORY_LOOKBACK_DAYS = 3;
+// What a request without a period gets. The app looks in it for how the last session
+// ended, when it was not there to see it.
+const RECENT_HISTORY_MS = 3 * 24 * 60 * 60 * 1000;
+
+// The longest month, and a day for a clock that goes back in the middle of it.
+const MAX_HISTORY_PERIOD_MS = 32 * 24 * 60 * 60 * 1000;
+
+/** The time that was asked for, or null when the request does not name one. */
+const historyPeriodOf = ({ from, to }: Request["query"]) => {
+  if (from === undefined && to === undefined) {
+    return null;
+  }
+
+  const [start, end] = [from, to].map(
+    (time) => new Date(typeof time === "string" ? time : NaN)
+  );
+  const length = end.getTime() - start.getTime();
+  // Also when one of them is no time at all: then this is not a number.
+  if (!(length > 0 && length <= MAX_HISTORY_PERIOD_MS)) {
+    throw new HttpError("Invalid inputs passed, please check your data.", 422);
+  }
+
+  return { start, end };
+};
 
 /**
- * Retrieves the user's charging history for recent days
+ * Retrieves the user's charging history: of the last days, or of a period
  * 
- * @purpose Endpoint to fetch user's past charging sessions
+ * @purpose Endpoint to fetch user's past charging sessions, with their receipts
  * @authentication Requires active session with user ID
- * @timeRange Fetches history for last 3 days (configurable via CHARGING_HISTORY_LOOKBACK_DAYS)
- * @returns JSON response with array of charging history records
+ * @query from, to (both or neither, ISO times, at most 32 days; `to` is not included)
+ * @returns JSON response with the sessions, newest first. For a period at most 100 of them, and the total of all
  */
 const getChargingHistory = async (
   req: Request,
   res: Response,
   next: NextFunction
 ) => {
-  // Extract user ID from active session
   const userId = req.session?.user?.id;
-
-  // Check if user is authenticated
-  // Only logged-in users can view their charging history
   if (!userId) {
     return next(new HttpError("Not authenticated.", 401));
   }
 
-  // Calculate time range for history lookup (last N days)
-  // Date.now() = current timestamp in milliseconds
-  // CHARGING_HISTORY_LOOKBACK_DAYS * 24 * 60 * 60 * 1000 = N days in milliseconds
-  // Subtract to get timestamp from N days ago
-  const since = new Date(
-    Date.now() - CHARGING_HISTORY_LOOKBACK_DAYS * 24 * 60 * 60 * 1000
-  );
-
-  // Initialize variable to hold charging history data
-  let history;
+  let answer;
   try {
-    // Call service function to fetch history from database
-    // This queries ChargingHistory collection for records where:
-    // - user matches userId
-    // - createdAt >= since (last 3 days)
-    // Returns array of charging session records
-    history = await fetchChargingHistoryForUser(userId, since);
+    const period = historyPeriodOf(req.query);
+    answer = period
+      ? await fetchChargingHistoryBetween(userId, period.start, period.end)
+      : {
+          history: await fetchChargingHistoryForUser(
+            userId,
+            new Date(Date.now() - RECENT_HISTORY_MS)
+          ),
+        };
   } catch (err) {
-    // If database query fails, return 500 error
     return next(
-      new HttpError(
-        "Fetching charging history failed, please try again later.",
-        500
-      )
+      toHttpError(err, "Fetching charging history failed, please try again later.")
     );
   }
 
-  // Send successful response with history array
-  // Status 200 = OK
-  // history contains all charging sessions from the last N days
-  res.status(200).json({ history });
+  res.status(200).json(answer);
 };
 
 export {

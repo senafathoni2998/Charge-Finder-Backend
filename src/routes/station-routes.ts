@@ -18,10 +18,12 @@ const connectorFields = [
 ];
 
 // Null takes the price away again.
-const fasterPriceFields = [
-  numberField("pricing.fastPerKwh", 0).optional({ values: "null" }),
-  numberField("pricing.ultraFastPerKwh", 0).optional({ values: "null" }),
-];
+const optionalPriceFields = [
+  "fastPerKwh",
+  "ultraFastPerKwh",
+  "fastServiceFee",
+  "ultraFastServiceFee",
+].map((price) => numberField(`pricing.${price}`, 0).optional({ values: "null" }));
 
 router.post(
   "/add-station",
@@ -47,7 +49,7 @@ router.post(
     // perKwh is the required, always-charged rate and is now the basis of a real
     // server-side quote, so it gets at least the guard the optional tiers already had.
     check("pricing.perKwh").isFloat({ min: 0 }).toFloat(),
-    ...fasterPriceFields,
+    ...optionalPriceFields,
     check("amenities").optional().isArray(),
     // `values: "null"` so an explicit null counts as absent. Bare .optional()
     // skips only undefined, which made a client sending notes:null fail
@@ -78,7 +80,7 @@ router.patch(
     check("pricing").optional().not().isEmpty(),
     check("pricing.currency").optional().not().isEmpty(),
     check("pricing.perKwh").optional().isFloat({ min: 0 }).toFloat(),
-    ...fasterPriceFields,
+    ...optionalPriceFields,
     check("amenities").optional().isArray(),
     // `values: "null"` so an explicit null counts as absent. Bare .optional()
     // skips only undefined, which made a client sending notes:null fail
@@ -100,6 +102,8 @@ router.post(
     check("ticketKwh")
       .isFloat({ min: MIN_TICKET_KWH, max: MAX_TICKET_KWH })
       .toFloat(),
+    // Apps from before this do not send it.
+    check("expectedAmountIdr").optional().isInt({ min: 0 }).toInt(),
     idField("vehicleId").optional(),
   ],
   stationControllers.requestChargingTicket

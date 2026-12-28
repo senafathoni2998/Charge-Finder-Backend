@@ -78,6 +78,7 @@ describe("quoteTicketAmount", () => {
         currency: "IDR",
         exponent: 0,
         pricePerKwhIdr: 2700,
+        serviceFeeIdr: 0,
         ticketKwh: 28.5,
         chargingSpeed: "NORMAL",
         tier: "base",
@@ -100,6 +101,20 @@ describe("quoteTicketAmount", () => {
     if (!result.ok) return;
     expect(result.quote.amountIdr).toBe(1890);
     expect(Number.isInteger(result.quote.amountIdr)).toBe(true);
+  });
+
+  // "1,2 kWh x Rp 3.000 = Rp 3.450" stood on the receipt of a ticket of 1.15 kWh.
+  it("sells by the tenth of a kWh, which is what people get to see", () => {
+    const quote = (ticketKwh: number) => {
+      const result = quoteTicketAmount({
+        pricing: { currency: "IDR", perKwh: 3000 },
+        chargingSpeed: "NORMAL",
+        ticketKwh,
+      });
+      return result.ok && [result.quote.ticketKwh, result.quote.amountIdr];
+    };
+    expect(quote(1.15)).toEqual([1.2, 3600]);
+    expect(quote(12.04)).toEqual([12, 36_000]);
   });
 
   it("always produces an integer amount across the realistic kWh range", () => {
@@ -135,6 +150,53 @@ describe("quoteTicketAmount", () => {
     });
 
     expect(result).toMatchObject({ ok: true, quote: { amountIdr: 0 } });
+  });
+
+  describe("the service fee of a station", () => {
+    const quote = (pricing: object, chargingSpeed: string, ticketKwh = 10) => {
+      const result = quoteTicketAmount({
+        pricing: { ...idrPricing, ...pricing },
+        chargingSpeed,
+        ticketKwh,
+      });
+      return result.ok ? result.quote : result.reason;
+    };
+    const FEES = { fastServiceFee: 25_000, ultraFastServiceFee: 57_000 };
+
+    it.each([
+      ["NORMAL", 0, 27_000],
+      ["FAST", 25_000, 60_000],
+      ["ULTRA_FAST", 57_000, 102_000],
+    ])("comes on top once, for %s", (speed, serviceFeeIdr, amountIdr) => {
+      expect(quote(FEES, speed)).toMatchObject({ serviceFeeIdr, amountIdr });
+    });
+
+    // A price has to come from somewhere. A fee does not: empty means that there is none.
+    it.each([
+      ["FAST", { ultraFastServiceFee: 57_000 }],
+      ["ULTRA_FAST", { fastServiceFee: 25_000 }],
+      ["FAST", { fastServiceFee: 0 }],
+      ["FAST", { fastServiceFee: null }],
+      ["FAST", { fastServiceFee: -1 }],
+      ["FAST", { fastServiceFee: "25000" }],
+    ])("is nothing for %s with %j", (speed, pricing) => {
+      expect(quote(pricing, speed)).toMatchObject({ serviceFeeIdr: 0 });
+    });
+
+    it("is whole rupiah, like the rest of the price", () => {
+      expect(quote({ fastPerKwh: 3500.25, fastServiceFee: 999.5 }, "FAST")).toMatchObject({
+        serviceFeeIdr: 1000,
+        amountIdr: 35_003 + 1000,
+      });
+    });
+
+    it("counts towards the most that a ticket may cost", () => {
+      const pricing = { fastPerKwh: MAX_AMOUNT_IDR / 10, fastServiceFee: 1 };
+      expect(quote({ ...pricing, fastServiceFee: 0 }, "FAST")).toMatchObject({
+        amountIdr: MAX_AMOUNT_IDR,
+      });
+      expect(quote(pricing, "FAST")).toBe("amount_out_of_range");
+    });
   });
 
   it("rejects kWh outside the accepted range", () => {

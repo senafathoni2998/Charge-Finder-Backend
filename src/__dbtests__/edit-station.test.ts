@@ -91,15 +91,25 @@ it("says so when the station is gone", async () => {
 });
 
 describe("a price that is taken away again", () => {
-  const PRICING = { currency: "IDR", perKwh: 2500, fastPerKwh: 3000, ultraFastPerKwh: 4000 };
+  const PRICING = {
+    currency: "IDR",
+    perKwh: 2500,
+    fastPerKwh: 3000,
+    ultraFastPerKwh: 4000,
+    fastServiceFee: 25_000,
+    ultraFastServiceFee: 57_000,
+  };
 
   it("is forgotten, and the others stay", async () => {
     const station = await makeStation({ pricing: PRICING });
-    await edit(station, { pricing: { currency: "IDR", perKwh: 2600, fastPerKwh: null } });
+    await edit(station, {
+      pricing: { currency: "IDR", perKwh: 2600, fastPerKwh: null, fastServiceFee: null },
+    });
     expect((await Station.findById(station._id).lean())?.pricing).toEqual({
       currency: "IDR",
       perKwh: 2600,
       ultraFastPerKwh: 4000,
+      ultraFastServiceFee: 57_000,
     });
   });
 });

@@ -20,6 +20,8 @@ export type StationPricing = {
   perKwh: number;
   fastPerKwh?: number;
   ultraFastPerKwh?: number;
+  fastServiceFee?: number;
+  ultraFastServiceFee?: number;
   perMinute?: number;
   parkingFee?: string;
 };
@@ -82,6 +84,9 @@ const stationPricingSchema = new Schema(
     perKwh: { type: Number, required: true },
     fastPerKwh: { type: Number, min: 0 },
     ultraFastPerKwh: { type: Number, min: 0 },
+    // Asked once per session, on top of the price per kWh.
+    fastServiceFee: { type: Number, min: 0 },
+    ultraFastServiceFee: { type: Number, min: 0 },
     perMinute: { type: Number },
     parkingFee: { type: String },
   },

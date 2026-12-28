@@ -17,13 +17,17 @@ export type StationPricingInput = {
   perKwh?: number | null;
   fastPerKwh?: number | null;
   ultraFastPerKwh?: number | null;
+  fastServiceFee?: number | null;
+  ultraFastServiceFee?: number | null;
 };
 
 export type TicketQuote = {
+  /** All of it: the energy, and the service fee. */
   amountIdr: number;
   currency: "IDR";
   exponent: 0;
   pricePerKwhIdr: number;
+  serviceFeeIdr: number;
   ticketKwh: number;
   chargingSpeed: ChargingSpeed;
   tier: PricingTier;
@@ -53,6 +57,14 @@ const TIER_FALLBACKS: Record<ChargingSpeed, PricingTier[]> = {
   FAST: ["fast", "base"],
   ULTRA_FAST: ["ultraFast", "fast", "base"],
 };
+
+// What the station asks once per session, on top of the energy. A rate has to come from
+// somewhere, so it falls back. A fee does not: empty means that there is none.
+const SERVICE_FEES = {
+  NORMAL: null,
+  FAST: "fastServiceFee",
+  ULTRA_FAST: "ultraFastServiceFee",
+} as const;
 
 // A negative rate is treated as absent rather than honoured. station-routes.ts
 // validates the required pricing.perKwh with only .not().isEmpty(), so a negative
@@ -113,10 +125,15 @@ const quoteTicketAmount = ({
     return { ok: false, reason: "missing_price" };
   }
 
+  // A ticket of 1.15 kWh would be shown as 1.2, next to the price of 1.15.
+  const soldKwh = Math.round(ticketKwh * 10) / 10;
+
   // Rounded exactly once, here. Downstream consumers (Snap's gross_amount, the
   // frozen receipt, the webhook's amount comparison) read this integer and must
   // never recompute it — two roundings of the same sale is how amounts drift apart.
-  const amountIdr = Math.round(rate.pricePerKwhIdr * ticketKwh);
+  const feeField = SERVICE_FEES[speed];
+  const serviceFeeIdr = Math.round((feeField && rateOrNull(pricing?.[feeField])) ?? 0);
+  const amountIdr = Math.round(rate.pricePerKwhIdr * soldKwh) + serviceFeeIdr;
   if (!Number.isInteger(amountIdr) || amountIdr < 0 || amountIdr > MAX_AMOUNT_IDR) {
     return { ok: false, reason: "amount_out_of_range" };
   }
@@ -128,7 +145,8 @@ const quoteTicketAmount = ({
       currency: "IDR",
       exponent: 0,
       pricePerKwhIdr: rate.pricePerKwhIdr,
-      ticketKwh,
+      serviceFeeIdr,
+      ticketKwh: soldKwh,
       chargingSpeed: speed,
       tier: rate.tier,
     },

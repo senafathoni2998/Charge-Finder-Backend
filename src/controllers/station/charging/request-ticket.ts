@@ -23,6 +23,8 @@ type TicketRequest = {
   vehicleId?: unknown;
   chargingSpeed?: unknown;
   ticketKwh?: unknown;
+  /** The price that somebody had on their screen when they said yes. */
+  expectedAmountIdr?: unknown;
 };
 
 /**
@@ -79,7 +81,7 @@ const sellTicket = async (request: TicketRequest, session: ClientSession) => {
   // onto the document. The client never supplies or influences an amount: it can
   // only ask what a size costs (GET /stations/:id/quote), and the answer it is
   // shown is the same computation that is stored here. Without a price there is no
-  // ticket.
+  // ticket, and neither is there when it is not the price that was shown.
   const quoted = quoteTicketAmount({
     pricing: station.pricing,
     chargingSpeed,
@@ -87,6 +89,13 @@ const sellTicket = async (request: TicketRequest, session: ClientSession) => {
   });
   if (!quoted.ok) {
     throw quoteRefusal(quoted.reason);
+  }
+  const { expectedAmountIdr = quoted.quote.amountIdr } = request;
+  if (expectedAmountIdr !== quoted.quote.amountIdr) {
+    throw new HttpError(
+      "The price has changed. Check the new one, then buy the ticket again.",
+      409
+    );
   }
 
   const current = await ChargingTicket.find({
@@ -129,6 +138,7 @@ const sellTicket = async (request: TicketRequest, session: ClientSession) => {
         ticketKwh: quoted.quote.ticketKwh,
         amountIdr: quoted.quote.amountIdr,
         pricePerKwhIdr: quoted.quote.pricePerKwhIdr,
+        serviceFeeIdr: quoted.quote.serviceFeeIdr,
         quotedAt: new Date(),
       },
     ],
@@ -155,7 +165,7 @@ const sellTicket = async (request: TicketRequest, session: ClientSession) => {
  * @validates Station online, plug and speed available there, size within bounds, price known
  * @authentication Requires active session
  * @transaction Replaces the user's unused ticket for this station, and adds the new one
- * @body stationId, ticketKwh, connectorType, vehicleId (optional), chargingSpeed
+ * @body stationId, ticketKwh, connectorType, vehicleId (optional), chargingSpeed, expectedAmountIdr (optional)
  * @returns JSON response with created ticket details
  * @note This creates a REQUESTED ticket - user must call startCharging to begin
  */

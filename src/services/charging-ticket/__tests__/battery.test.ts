@@ -187,6 +187,15 @@ describe("charging-ticket/battery", () => {
   });
 
   describe("appendChargingBatteryPercentage", () => {
+    it.each([
+      [37, 4.4],
+      [38, 4.6],
+    ])("has %d%% of 12 kWh as %d", (percent, deliveredKwh) => {
+      expect(appendChargingBatteryPercentage({ ticketKwh: 12 }, percent)).toMatchObject({
+        deliveredKwh,
+      });
+    });
+
     it("returns snapshot unchanged if progressPercent is null", () => {
       const snapshot = { id: "1" };
       expect(appendChargingBatteryPercentage(snapshot, null)).toEqual(snapshot);

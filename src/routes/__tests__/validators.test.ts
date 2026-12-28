@@ -187,6 +187,15 @@ describe("the size of a ticket", () => {
   it.each([0.1, 20, 500, "12.5"])("accepts %p", async (value) => {
     expect(await refuses(buy, "ticketKwh", value)).toBe(false);
   });
+
+  it.each(["abc", -1, 1.5])("does not take %p for the price agreed to", async (value) => {
+    expect(await refuses(buy, "expectedAmountIdr", value)).toBe(true);
+  });
+
+  // An older page does not send it.
+  it.each([undefined, 0, 50_000, "50000"])("takes a price of %p", async (value) => {
+    expect(await refuses(buy, "expectedAmountIdr", value)).toBe(false);
+  });
 });
 
 describe("cars in requests", () => {
@@ -228,6 +237,24 @@ describe("cars in requests", () => {
   it.each(["name", "connector_type", "min_power"])("needs %s for a new one", async (field) => {
     expect(await refuses(ADD, field, undefined)).toBe(true);
     expect(await refuses(UPDATE, field, undefined)).toBe(false);
+  });
+});
+
+describe("the prices of a station that not every station has", () => {
+  const PRICES = ["fastPerKwh", "ultraFastPerKwh", "fastServiceFee", "ultraFastServiceFee"];
+  describe.each([
+    ["POST", "stations", "/add-station"],
+    ["PATCH", "stations", "/update-station"],
+  ] as const)("%s /%s%s", (...route) => {
+    it.each(PRICES)("%s is a number from 0 up, or nothing", async (price) => {
+      const field = `pricing.${price}`;
+      for (const value of [-1, "free", [25_000], {}, true]) {
+        expect([value, await refuses(route, field, value)]).toEqual([value, true]);
+      }
+      for (const value of [0, 25_000, "25000", null, undefined]) {
+        expect([value, await refuses(route, field, value)]).toEqual([value, false]);
+      }
+    });
   });
 });
 

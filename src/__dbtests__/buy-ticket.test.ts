@@ -1,4 +1,5 @@
 import ChargingTicket from "../models/charging-ticket";
+import Station from "../models/station";
 import User from "../models/user";
 import { requestChargingTicket } from "../controllers/station/charging/request-ticket";
 import {
@@ -48,6 +49,36 @@ describe("buying a ticket", () => {
     });
     expect(body.ticket.id).toBe(String(ticket._id));
     expect((await User.findById(user._id).lean())?.tickets).toEqual([ticket._id]);
+  });
+
+  it("adds the service fee, and remembers how much of the price it is", async () => {
+    const user = await makeUser();
+    const station = await makeStation({
+      pricing: { currency: "IDR", perKwh: 2500, fastServiceFee: 25_000 },
+    });
+
+    const { body } = await buy(user, station, { chargingSpeed: "FAST" });
+
+    const price = { amountIdr: 75_000, serviceFeeIdr: 25_000, pricePerKwhIdr: 2500 };
+    expect(body.ticket).toMatchObject(price);
+    expect((await usable(user))[0]).toMatchObject(price);
+  });
+
+  // A fee was added while somebody had the price on their screen. They agreed to
+  // Rp 30.000 and got a ticket of Rp 87.000.
+  it("is not sold for another price than somebody agreed to", async () => {
+    const [user, station] = [await makeUser(), await makeStation()];
+    await buy(user, station, { expectedAmountIdr: 50_000 });
+    await Station.updateOne({ _id: station._id }, { $set: { "pricing.perKwh": 3000 } });
+
+    const again = { ticketKwh: 10, expectedAmountIdr: 25_000 };
+    expect(await buy(user, station, again)).toEqual({
+      status: 409,
+      body: { message: "The price has changed. Check the new one, then buy the ticket again." },
+    });
+    expect(await usable(user)).toEqual([expect.objectContaining({ amountIdr: 50_000 })]);
+
+    expect((await buy(user, station, { ...again, expectedAmountIdr: 30_000 })).status).toBe(201);
   });
 
   // The old one came back to life once the new one was used up.
