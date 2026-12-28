@@ -153,6 +153,15 @@ describe("the public station pages", () => {
       });
     },
   );
+
+  it.each(["availability", "reviews", "check-ins"])(
+    "/api/stations/:stationId/%s needs no account",
+    async (part) => {
+      expect(
+        await ask("GET", `/api/stations/507f1f77bcf86cd799439011/${part}`, {}),
+      ).toMatchObject({ status: 200, body: { reached: true } });
+    },
+  );
 });
 
 // Every proxy adds the address it was called from. Believing one too few makes all

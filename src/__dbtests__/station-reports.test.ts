@@ -1,8 +1,13 @@
 import { Types } from "mongoose";
 
-import { listStationCheckIns } from "../controllers/station-controllers";
+import { listStationCheckIns, updateStation } from "../controllers/station-controllers";
+import Station from "../models/station";
 import StationCheckIn from "../models/station-check-in";
-import { checkInDay } from "../services/station-check-in-service";
+import {
+  checkInDay,
+  recomputeStationTrust,
+  refreshStaleTrust,
+} from "../services/station-check-in-service";
 import type { CheckInOutcome } from "../services/station-trust";
 import { call, makeStation, useTestDatabase } from "./helpers";
 
@@ -88,6 +93,65 @@ it("does not say who reported, where they were, or what they wrote", async () =>
   for (const secret of [String(user), "Budi", "6.21", "106.81"]) {
     expect(answer).not.toContain(secret);
   }
+});
+
+// A score takes four people. Until then nothing warned anybody.
+describe("a station that is reported as not working", () => {
+  const HOURS_IN_A_WEEK = 7 * 24;
+  const flagged = async (station: { _id: Types.ObjectId }) => {
+    await recomputeStationTrust(String(station._id));
+    return (await Station.findById(station._id).lean())?.reportedBroken;
+  };
+
+  it.each<[CheckInOutcome[], boolean]>([
+    [["BROKEN"], true],
+    [["INACCESSIBLE"], true],
+    [["BROKEN", "BROKEN", "WORKING"], true],
+    // Then nobody knows.
+    [["BROKEN", "WORKING"], false],
+    [["BROKEN", "OCCUPIED"], false],
+    [["WORKING"], false],
+  ])("after %j is %s", async (outcomes, expected) => {
+    const station = await makeStation();
+    for (const outcome of outcomes) await report(station, person(), 1, outcome);
+    expect(await flagged(station)).toBe(expected);
+  });
+
+  it("goes by what everybody found last", async () => {
+    const [station, regular] = [await makeStation(), person()];
+    await report(station, regular, 50, "BROKEN");
+    await report(station, regular, 26, "BROKEN");
+    expect(await flagged(station)).toBe(true);
+    await report(station, regular, 1, "WORKING");
+    expect(await flagged(station)).toBe(false);
+  });
+
+  it("is not any more after a week, without anybody reporting again", async () => {
+    const station = await makeStation();
+    await report(station, person(), HOURS_IN_A_WEEK - 1, "BROKEN");
+    expect(await flagged(station)).toBe(true);
+
+    const inTwoDays = new Date(Date.now() + 48 * HOUR);
+    await refreshStaleTrust(inTwoDays);
+    expect((await Station.findById(station._id).lean())?.reportedBroken).toBe(false);
+  });
+
+  it("is not any more once an admin has put it back online", async () => {
+    const station = await makeStation();
+    await report(station, person(), 1, "BROKEN");
+    expect(await flagged(station)).toBe(true);
+
+    const save = (status: string) =>
+      call(updateStation, { body: { stationId: String(station._id), status } });
+    await save("OFFLINE");
+    await save("AVAILABLE");
+    expect((await Station.findById(station._id).lean())?.reportedBroken).toBe(false);
+    // Nor after the daily round, which sees the same report.
+    expect(await flagged(station)).toBe(false);
+
+    await report(station, person(), 0, "BROKEN", { createdAt: new Date(Date.now() + 1000) });
+    expect(await flagged(station)).toBe(true);
+  });
 });
 
 it("has nothing to say about a station nobody reported on", async () => {

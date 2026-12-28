@@ -4,7 +4,7 @@ import Station from "../models/station";
 import StationCheckIn from "../models/station-check-in";
 import { haversineKm } from "../utils/geo";
 import { possibleFree } from "./free-ports";
-import { latestPerPerson, recentSince } from "./station-check-in-service";
+import { openReports, recentSince } from "./station-check-in-service";
 
 const PRICES = ["perKwh", "fastPerKwh", "ultraFastPerKwh"] as const;
 
@@ -63,8 +63,21 @@ const WORST_FIRST: StationIssue["kind"][] = [
 // Wide on purpose. Nobody can take a station off the list that is right after all.
 const PRICE_RANGE = [500, 10_000];
 const POWER_RANGE = [2, 500];
-const INDONESIA = { south: -11.5, north: 6.5, west: 94.5, east: 141.5 };
+// One strip after another, because a single box around the country also holds Kuala
+// Lumpur, and the sea where Jakarta ends up without its minus sign.
+const INDONESIA = [
+  { west: 94.5, east: 100.3, south: -4, north: 6.2 }, // Aceh, Medan, Nias
+  { west: 100.3, east: 104.5, south: -6.5, north: 2.6 }, // Riau, Padang, Bengkulu
+  { west: 104.5, east: 109.5, south: -8.9, north: 4.9 }, // Natuna, Lampung, Jakarta
+  { west: 109.5, east: 114, south: -8.9, north: 2.2 }, // Pontianak, Surabaya
+  { west: 114, east: 118.5, south: -9.5, north: 4.5 }, // Tarakan, Bali, Sumbawa
+  { west: 118.5, east: 124.5, south: -11.2, north: 2.5 }, // Sulawesi, Flores, Sumba
+  { west: 124.5, east: 127.5, south: -11.2, north: 5.7 }, // Talaud, Manado, Timor
+  { west: 127.5, east: 141.1, south: -9.5, north: 2.8 }, // Maluku, Papua
+];
 const TWIN_KM = 1;
+// A little over a kilometre, so that a twin is never further than one square away.
+const TWIN_SQUARE = 0.01;
 // The search finds a station by a copy of its place. Some 50 metres.
 const PLACE_DIFFERENCE = 0.0005;
 const LOOKS_FULL_MS = 24 * 60 * 60 * 1000;
@@ -78,6 +91,25 @@ const outside = (value: number, [least, most]: number[]) =>
 const sum = (numbers: number[]) => numbers.reduce((total, n) => total + n, 0);
 
 const plainName = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
+
+const inIndonesia = (lat: number, lng: number) =>
+  INDONESIA.some(
+    ({ west, east, south, north }) =>
+      !outside(lat, [south, north]) && !outside(lng, [west, east]),
+  );
+
+const twinKey = (
+  { name, lat, lng }: { name: string; lat: number; lng: number },
+  up = 0,
+  right = 0,
+) =>
+  [
+    plainName(name),
+    Math.floor(lat / TWIN_SQUARE) + up,
+    Math.floor(lng / TWIN_SQUARE) + right,
+  ].join("|");
+
+const AROUND = [-1, 0, 1].flatMap((up) => [-1, 0, 1].map((right) => [up, right]));
 
 const groupBy = <T>(rows: T[], keyOf: (row: T) => unknown) => {
   const groups = new Map<string, T[]>();
@@ -95,7 +127,7 @@ const groupBy = <T>(rows: T[], keyOf: (row: T) => unknown) => {
  * before a driver does. It changes nothing: these are guesses.
  */
 export const findStationIssues = async (now: Date = new Date()) => {
-  const stations = await Station.find(
+  const saved = await Station.find(
     {},
     {
       name: 1,
@@ -112,6 +144,12 @@ export const findStationIssues = async (now: Date = new Date()) => {
   )
     .sort({ _id: 1 })
     .lean();
+  // Only a script that writes to the database itself can leave these out.
+  const stations = saved.map((station) => ({
+    ...station,
+    connectors: station.connectors ?? [],
+    pricing: station.pricing ?? { currency: "IDR", perKwh: 0 },
+  }));
   const closed = stations.filter(({ status }) => status === "OFFLINE");
 
   const [sessions, reservations, reports] = await Promise.all([
@@ -139,25 +177,21 @@ export const findStationIssues = async (now: Date = new Date()) => {
   const sessionsAt = groupBy(sessions, ({ station }) => station);
   const reservationsAt = groupBy(reservations, ({ station }) => station);
   const reportsAt = groupBy(reports, ({ station }) => station);
-  const namesakes = groupBy(stations, ({ name }) => plainName(name));
+  const namesakes = groupBy(stations, (station) => twinKey(station));
 
   type Listed = (typeof stations)[number];
 
   const reported = (station: Listed): StationIssue[] => {
-    // Whoever puts a station back online has dealt with what came before.
-    const since = station.reopenedAt ?? new Date(0);
-    const latest = latestPerPerson(reportsAt(station._id)).filter(
-      ({ createdAt }) => createdAt >= since,
+    const { broken, bad, people } = openReports(
+      reportsAt(station._id),
+      station.reopenedAt,
     );
-    const bad = latest.filter(
-      ({ outcome }) => outcome === "BROKEN" || outcome === "INACCESSIBLE",
-    );
-    if (bad.length <= latest.length - bad.length) return [];
+    if (!broken) return [];
     return [
       {
         kind: "reportedBroken",
         bad: bad.length,
-        people: latest.length,
+        people,
         latest: bad[0].createdAt,
         notes: bad.flatMap(({ note }) => note || []).slice(0, MAX_NOTES),
       },
@@ -182,8 +216,7 @@ export const findStationIssues = async (now: Date = new Date()) => {
   };
 
   const place = ({ lat, lng, location }: Listed): StationIssue[] => {
-    const { south, north, west, east } = INDONESIA;
-    if (outside(lat, [south, north]) || outside(lng, [west, east])) {
+    if (!inIndonesia(lat, lng)) {
       return [{ kind: "abroad", lat, lng }];
     }
     const [foundLng, foundLat] = location?.coordinates ?? [];
@@ -243,11 +276,11 @@ export const findStationIssues = async (now: Date = new Date()) => {
       .filter(({ powerKW }) => outside(powerKW, POWER_RANGE))
       .map(({ type, powerKW }) => ({ kind: "power", connectorType: type, powerKW }));
 
-  // Only the one that was added last, because one of the two has to go.
+  // Only the one that was added last, because one of the two has to go. An operator can
+  // give all its stations one name, so this only looks at the ones around it.
   const twin = (station: Listed): StationIssue[] => {
-    const others = namesakes(plainName(station.name));
-    const first = others
-      .slice(0, others.indexOf(station))
+    const first = AROUND.flatMap(([up, right]) => namesakes(twinKey(station, up, right)))
+      .filter((other) => String(other._id) < String(station._id))
       .find((other) => haversineKm(other, station) <= TWIN_KM);
     return first
       ? [

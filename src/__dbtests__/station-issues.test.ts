@@ -168,6 +168,12 @@ describe("a place", () => {
   it.each([
     ["in the sea off Africa", { lat: 0, lng: 0 }],
     ["in Tokyo", { lat: 35.68, lng: 139.77 }],
+    ["in Kuala Lumpur", { lat: 3.14, lng: 101.69 }],
+    ["in Papua New Guinea", { lat: -2.68, lng: 141.3 }],
+    // What happens when somebody forgets the minus sign.
+    ["in the sea instead of in Jakarta", { lat: 6.2, lng: 106.8 }],
+    ["in the sea instead of in Lampung", { lat: 5.45, lng: 105.27 }],
+    ["in the sea instead of in Makassar", { lat: 5.14, lng: 119.42 }],
     ["with latitude and longitude the wrong way around", { lat: 106.8, lng: -6.2 }],
   ])("%s", async (_, place) => {
     // The database itself refuses a point with a latitude of 106.
@@ -177,6 +183,19 @@ describe("a place", () => {
 
   it.each([
     ["Sabang", { lat: 5.9, lng: 95.2 }],
+    ["Medan", { lat: 3.6, lng: 98.67 }],
+    ["Dumai", { lat: 1.67, lng: 101.45 }],
+    ["Batam", { lat: 1.13, lng: 104.05 }],
+    ["Enggano", { lat: -5.38, lng: 102.2 }],
+    ["Natuna", { lat: 4.7, lng: 107.98 }],
+    ["Sambas", { lat: 2.0, lng: 109.65 }],
+    ["Banyuwangi", { lat: -8.6, lng: 114.35 }],
+    ["Nunukan", { lat: 4.14, lng: 117.66 }],
+    ["Maratua", { lat: 2.25, lng: 118.6 }],
+    ["Rote", { lat: -10.95, lng: 122.9 }],
+    ["Miangas", { lat: 5.55, lng: 126.58 }],
+    ["Morotai", { lat: 2.6, lng: 128.5 }],
+    ["Jayapura", { lat: -2.53, lng: 140.7 }],
     ["Merauke", { lat: -8.5, lng: 140.4 }],
   ])("%s is in Indonesia", async (_, place) => {
     await put(place);
@@ -227,6 +246,13 @@ describe("free ports", () => {
       { kind: "freePorts", connectorType: "CCS2", recorded: 2, possible: 1 },
     ]);
   });
+
+  // As with charges from before ports were counted.
+  it("leave out a session that never took one", async () => {
+    const station = await put({ connectors: [connector("CCS2", 3, 2)] });
+    await makeCharging(station._id, { portReserved: false });
+    expect(await wrong()).toEqual([]);
+  });
 });
 
 describe("a station that looks full", () => {
@@ -264,6 +290,28 @@ describe("a station that looks full", () => {
 it("a power that no charger has", async () => {
   await put({ connectors: [connector("CCS2", 1, 4, 5000), connector("Type2", 1, 4, 2)] });
   expect(await wrong()).toEqual([{ kind: "power", connectorType: "CCS2", powerKW: 5000 }]);
+});
+
+it("the same station twice, on either side of a round number", async () => {
+  const corner = { lat: -6.2, lng: 106.8 };
+  await put({ name: "SPKLU PLN", address: "Jl. A", lat: corner.lat - 0.002, lng: corner.lng - 0.002 });
+  await put({ name: "SPKLU PLN", address: "Jl. B", lat: corner.lat + 0.002, lng: corner.lng + 0.002 });
+  expect(await wrong()).toEqual([
+    { kind: "twin", address: "Jl. A", distanceKm: expect.closeTo(0.63, 1) },
+  ]);
+});
+
+// The form does not allow it, but a script that writes to the database does. One of these
+// used to take the whole list away.
+it("a station without a price or connectors", async () => {
+  await put({ name: "Bare" });
+  await Station.collection.updateOne({}, { $unset: { connectors: 1 }, $set: { pricing: null } });
+  await put({ name: "Fine" });
+  expect(await issues()).toMatchObject({
+    checked: 2,
+    found: 1,
+    stations: [{ name: "Bare", issues: [{ kind: "price", field: "perKwh", amount: 0 }] }],
+  });
 });
 
 it("the same station twice", async () => {

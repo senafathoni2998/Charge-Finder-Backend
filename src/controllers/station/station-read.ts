@@ -3,7 +3,10 @@ import { validationResult } from "express-validator";
 import mongoose from "mongoose";
 
 import HttpError from "../../models/http-error";
-import Station from "../../models/station";
+import Station, {
+  CONNECTOR_TYPES,
+  type ConnectorType,
+} from "../../models/station";
 import ChargingTicket from "../../models/charging-ticket";
 import { findNearbyStations } from "../../services/nearby-stations";
 import {
@@ -34,6 +37,14 @@ const parseQueryNumber = (value: unknown) => {
 
   const parsed = Number(normalized);
   return Number.isFinite(parsed) ? parsed : null;
+};
+
+/** "CCS2,Type2" as a list. Empty when it was left out, null when it makes no sense. */
+const parseConnectorTypes = (value: unknown): ConnectorType[] | null => {
+  const text = normalizeQueryValue(value);
+  if (text === undefined || text === "") return [];
+  const types = String(text).split(",") as ConnectorType[];
+  return types.every((type) => CONNECTOR_TYPES.includes(type)) ? types : null;
 };
 
 /**
@@ -103,6 +114,8 @@ const setStationReadCacheHeaders = (
  * @query lat, lng (optional) - User coordinates for distance calculation
  * @query radiusKm (optional) - Maximum distance from user location
  * @query limit (optional) - Maximum number of stations to return
+ * @query connectorTypes (optional) - Only stations with one of these, such as CCS2,Type2.
+ *   Needs a location
  * @returns JSON response with array of stations, sorted by distance if location provided
  */
 const getStations = async (
@@ -116,6 +129,7 @@ const getStations = async (
   const userLng = parseQueryNumber(req.query.lng);
   const radiusKm = parseQueryNumber(req.query.radiusKm);
   const limit = parseQueryNumber(req.query.limit);
+  const connectorTypes = parseConnectorTypes(req.query.connectorTypes);
 
   if (
     (userLat !== null && userLng === null) ||
@@ -139,6 +153,10 @@ const getStations = async (
 
   if (limit !== null && limit < 1) {
     return next(new HttpError("Invalid limit value.", 422));
+  }
+
+  if (!connectorTypes) {
+    return next(new HttpError("Invalid connectorTypes value.", 422));
   }
 
   const chargingStationIds = new Set<string>();
@@ -181,6 +199,7 @@ const getStations = async (
         { lat: userLat, lng: userLng },
         radiusKm,
         limit,
+        connectorTypes,
       );
     } catch (err) {
       return next(

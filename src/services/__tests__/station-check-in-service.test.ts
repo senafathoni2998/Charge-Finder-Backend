@@ -1,6 +1,6 @@
 jest.mock("../../models/station", () => ({
   __esModule: true,
-  default: { find: jest.fn(), findByIdAndUpdate: jest.fn() },
+  default: { find: jest.fn(), findById: jest.fn(), findByIdAndUpdate: jest.fn() },
 }));
 
 jest.mock("../../models/station-check-in", () => ({
@@ -31,8 +31,11 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 const findReturns = (rows: unknown[]) => {
   StationCheckIn.find.mockReturnValue({
-    lean: jest.fn().mockResolvedValue(rows),
+    sort: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue(rows) }),
   });
+};
+const stationReturns = (station: unknown) => {
+  Station.findById.mockReturnValue({ lean: jest.fn().mockResolvedValue(station) });
 };
 
 describe("isWithinCheckInRange", () => {
@@ -174,6 +177,7 @@ describe("refreshStaleTrust", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     Station.findByIdAndUpdate.mockResolvedValue({});
+    stationReturns({});
     findReturns([]);
   });
 
@@ -200,8 +204,9 @@ describe("refreshStaleTrust", () => {
       expect(Station.findByIdAndUpdate).toHaveBeenCalledWith(id, {
         trustScore: null,
         trustSampleCount: 0,
+        reportedBroken: false,
         // Without a new time, every round would pick the same stations again.
-        trustUpdatedAt: expect.any(Date),
+        trustUpdatedAt: NOW,
       });
     }
   });
@@ -229,6 +234,7 @@ describe("recomputeStationTrust", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     Station.findByIdAndUpdate.mockResolvedValue({});
+    stationReturns({});
   });
 
   it("persists a confident score onto the station", async () => {

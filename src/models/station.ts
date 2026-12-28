@@ -1,7 +1,8 @@
 import { Schema, model } from "mongoose";
 
 export type Availability = "AVAILABLE" | "BUSY" | "OFFLINE";
-export type ConnectorType = "CCS2" | "Type2" | "CHAdeMO";
+export const CONNECTOR_TYPES = ["CCS2", "Type2", "CHAdeMO"] as const;
+export type ConnectorType = (typeof CONNECTOR_TYPES)[number];
 
 export type Connector = {
   type: ConnectorType;
@@ -55,6 +56,8 @@ export type Station = {
   trustScore?: number | null;
   trustSampleCount?: number;
   trustUpdatedAt?: Date;
+  /** More people could not charge there in the last week than could. */
+  reportedBroken?: boolean;
   location?: { type: "Point"; coordinates: [number, number] };
 };
 
@@ -62,7 +65,7 @@ const connectorSchema = new Schema(
   {
     type: {
       type: String,
-      enum: ["CCS2", "Type2", "CHAdeMO"],
+      enum: CONNECTOR_TYPES,
       required: true,
     },
     powerKW: { type: Number, required: true },
@@ -132,6 +135,8 @@ const stationSchema = new Schema({
   trustScore: { type: Number, default: null, min: 0, max: 100 },
   trustSampleCount: { type: Number, default: 0, min: 0 },
   trustUpdatedAt: { type: Date },
+  // Worked out together with the score, which takes four people before it says anything.
+  reportedBroken: { type: Boolean, default: false },
   // Raised with every reservation, so that two at the same time cannot both miss the
   // other one (see controllers/reservation-controllers.ts). Nobody reads it.
   reservationSeq: { type: Number, select: false },

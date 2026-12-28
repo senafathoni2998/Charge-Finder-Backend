@@ -126,6 +126,30 @@ export const latestPerPerson = <T extends { user: unknown }>(reports: T[]): T[] 
 };
 
 /**
+ * What still counts out of a list that has the newest first: everybody's latest report,
+ * unless an admin has put the station back online since. That dealt with it.
+ */
+export const openReports = <
+  T extends { user: unknown; outcome: CheckInOutcome; createdAt: Date },
+>(
+  reports: T[],
+  reopenedAt: Date | null | undefined,
+) => {
+  const latest = latestPerPerson(reports).filter(
+    ({ createdAt }) => !reopenedAt || createdAt >= reopenedAt,
+  );
+  const bad = latest.filter(
+    ({ outcome }) => outcome === "BROKEN" || outcome === "INACCESSIBLE",
+  );
+  return {
+    people: latest.length,
+    bad,
+    /** More of them could not charge than could. */
+    broken: bad.length > latest.length - bad.length,
+  };
+};
+
+/**
  * What drivers found at a station in the last week, for everybody to read.
  *
  * Everybody counts once, with their latest report, the same as in the trust score.
@@ -175,6 +199,7 @@ export const recentReports = async (
  */
 export const recomputeStationTrust = async (
   stationId: string,
+  now: Date = new Date(),
 ): Promise<TrustResult> => {
   const empty: TrustResult = {
     score: null,
@@ -188,15 +213,23 @@ export const recomputeStationTrust = async (
   }
 
   let trust: TrustResult;
+  let reportedBroken: boolean;
   try {
     // Only the scoring window is read — older rows contribute a weight under 1%
     // and there is no reason to pull a year of history to ignore it.
-    const since = new Date(Date.now() - TRUST_WINDOW_MS);
-    const checkIns = await StationCheckIn.find(
-      { station: stationId, createdAt: { $gte: since } },
-      { user: 1, outcome: 1, createdAt: 1 },
-    ).lean();
-    trust = computeTrust(checkIns as unknown as TrustInput[]);
+    const since = new Date(now.getTime() - TRUST_WINDOW_MS);
+    const [station, checkIns] = await Promise.all([
+      Station.findById(stationId, { reopenedAt: 1 }).lean(),
+      StationCheckIn.find(
+        { station: stationId, createdAt: { $gte: since } },
+        { user: 1, outcome: 1, createdAt: 1 },
+      )
+        .sort({ createdAt: -1 })
+        .lean(),
+    ]);
+    trust = computeTrust(checkIns as unknown as TrustInput[], now.getTime());
+    const thisWeek = checkIns.filter(({ createdAt }) => createdAt >= recentSince(now));
+    reportedBroken = openReports(thisWeek, station?.reopenedAt).broken;
   } catch (err) {
     logger.error({ err, stationId }, "Failed to recompute station trust");
     return empty;
@@ -208,7 +241,8 @@ export const recomputeStationTrust = async (
       // "everyone says it's broken" are opposite facts and must not collapse.
       trustScore: trust.score,
       trustSampleCount: trust.sampleCount,
-      trustUpdatedAt: new Date(),
+      reportedBroken,
+      trustUpdatedAt: now,
     });
   } catch (err) {
     logger.error({ err, stationId }, "Failed to persist station trust");
@@ -229,7 +263,7 @@ const TRUST_REFRESH_BATCH = 200;
  *
  * A score is only computed when someone reports, but it also has to change when
  * nobody does: reports lose weight, and after 60 days they no longer count. Without
- * this, a station nobody visits any more keeps saying "100% works".
+ * this, a station nobody visits any more keeps saying "100% works", or that it is broken.
  *
  * Runs from a timer, so it never throws. The cached station pages are left alone:
  * they expire by themselves within half a minute.
@@ -255,7 +289,7 @@ export const refreshStaleTrust = async (
   }
 
   for (const { _id } of stale) {
-    await recomputeStationTrust(String(_id));
+    await recomputeStationTrust(String(_id), now);
   }
   return stale.length;
 };

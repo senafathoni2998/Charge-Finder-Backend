@@ -1,3 +1,4 @@
+import type { ConnectorType } from "../models/station";
 import { cacheClient } from "../session/redis";
 import type { LatLng } from "../utils/geo";
 
@@ -65,11 +66,14 @@ export type NearbyCell = {
   center: LatLng;
   /** Far enough for everybody who shares this cell. */
   radiusKm: number | null;
+  /** One of these has to be there. None means that any will do. */
+  plugs: ConnectorType[];
 };
 
 export const nearbyCell = (
   { lat, lng }: LatLng,
   radiusKm: number | null,
+  wantedPlugs: ConnectorType[] = [],
 ): NearbyCell => {
   const middle = (n: number) => Math.round(n * 100) / 100;
   const center = { lat: middle(lat), lng: middle(lng) };
@@ -77,12 +81,19 @@ export const nearbyCell = (
     radiusKm === null
       ? null
       : (RADIUS_BUCKETS_KM.find((step) => radiusKm <= step) ?? radiusKm);
+  const plugs = [...new Set(wantedPlugs)].sort();
 
   return {
-    key: `${STATION_GEO_PREFIX}${center.lat}:${center.lng}:${bucket ?? "all"}`,
+    key: [
+      `${STATION_GEO_PREFIX}${center.lat}`,
+      center.lng,
+      bucket ?? "all",
+      ...plugs,
+    ].join(":"),
     center,
     radiusKm:
       bucket === null ? null : (bucket + CELL_REACH_KM) * EARTH_SIZE_MARGIN,
+    plugs,
   };
 };
 

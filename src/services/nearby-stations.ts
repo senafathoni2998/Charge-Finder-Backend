@@ -1,5 +1,5 @@
 import { config } from "../config";
-import Station from "../models/station";
+import Station, { type ConnectorType } from "../models/station";
 import { haversineKm, type LatLng } from "../utils/geo";
 import { addDemoStations } from "./demo-stations";
 import {
@@ -17,7 +17,7 @@ const MAX_NEARBY_RADIUS_KM = 500;
 type NearbyStation = LatLng & { _id: unknown };
 
 /** What anybody in this cell could be shown. */
-const stationsAround = ({ center, radiusKm }: NearbyCell) =>
+const stationsAround = ({ center, radiusKm, plugs }: NearbyCell) =>
   Station.aggregate<NearbyStation>([
     {
       $geoNear: {
@@ -25,6 +25,8 @@ const stationsAround = ({ center, radiusKm }: NearbyCell) =>
         distanceField: "distanceMeters",
         spherical: true,
         ...(radiusKm !== null ? { maxDistance: radiusKm * 1000 } : {}),
+        // Here, and not in the app. A city has more stations than the list holds.
+        ...(plugs.length ? { query: { "connectors.type": { $in: plugs } } } : {}),
       },
     },
     { $limit: MAX_NEARBY_STATIONS },
@@ -52,6 +54,7 @@ export const findNearbyStations = async (
   from: LatLng,
   wantedRadiusKm: number | null,
   wantedLimit: number | null,
+  plugs: ConnectorType[] = [],
 ) => {
   const radiusKm =
     wantedRadiusKm === null
@@ -68,7 +71,7 @@ export const findNearbyStations = async (
       .sort((a, b) => a.distanceKm - b.distanceKm)
       .slice(0, limit);
 
-  const cell = nearbyCell(from, radiusKm);
+  const cell = nearbyCell(from, radiusKm, plugs);
   const lookAgain = async () => {
     const stations = await stationsAround(cell);
     await setCachedJson(cell.key, stations);
@@ -77,7 +80,8 @@ export const findNearbyStations = async (
 
   const cached = await getCachedJson<NearbyStation[]>(cell.key);
   const nearby = cached ? forThisPerson(cached) : await lookAgain();
-  if (nearby.length || !config.enableDemoData) {
+  // Nothing for this plug does not mean that the map is empty.
+  if (nearby.length || plugs.length || !config.enableDemoData) {
     return nearby;
   }
 

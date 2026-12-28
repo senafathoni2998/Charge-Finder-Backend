@@ -14,7 +14,7 @@ import { getStations } from "../controllers/station/station-read";
 import Station, { toGeoPoint } from "../models/station";
 import { MAX_DEMO_STATIONS } from "../services/demo-stations";
 import { pointAt } from "../utils/geo";
-import { makeStation, useTestDatabase } from "./helpers";
+import { connector, makeStation, useTestDatabase } from "./helpers";
 
 useTestDatabase();
 
@@ -40,7 +40,7 @@ type Row = { name: string; distanceKm: number; status: string; address: string }
 
 const near = async (
   { lat, lng }: typeof JAKARTA,
-  query: { radiusKm?: number; limit?: number } = {},
+  query: { radiusKm?: number; limit?: number; connectorTypes?: string } = {},
 ) => {
   let rows: Row[] | undefined;
   const res = {
@@ -138,6 +138,66 @@ describe("stations nearby, just after somebody else asked", () => {
   });
 });
 
+// The app used to leave out what does not fit the car after getting the nearest 300. In a
+// city full of other plugs that left nothing.
+describe("stations nearby with a plug that fits", () => {
+  const withPlug = (type: string, km: number, name = `${type} ${km} km`) => {
+    const place = north(JAKARTA, km);
+    return {
+      name,
+      address: "Jl. Uji 1",
+      ...place,
+      location: toGeoPoint(place.lat, place.lng),
+      connectors: [connector(type, 2)],
+      status: "AVAILABLE",
+      lastUpdatedISO: new Date().toISOString(),
+      pricing: { currency: "IDR", perKwh: 2500 },
+    };
+  };
+
+  it("are found behind any number of others", async () => {
+    await Station.insertMany([
+      ...Array.from({ length: 300 }, (_, i) => withPlug("CCS2", 1 + i / 1000, `CCS2 ${i}`)),
+      withPlug("CHAdeMO", 3),
+    ]);
+
+    const everything = await namesNear(JAKARTA, { radiusKm: 10 });
+    expect(everything).toHaveLength(300);
+    expect(everything).not.toContain("CHAdeMO 3 km");
+    expect(await namesNear(JAKARTA, { radiusKm: 10, connectorTypes: "CHAdeMO" })).toEqual([
+      "CHAdeMO 3 km",
+    ]);
+  });
+
+  it("are other ones for another plug", async () => {
+    await Station.insertMany([
+      withPlug("CCS2", 1),
+      withPlug("CHAdeMO", 2),
+      withPlug("Type2", 3),
+    ]);
+    const query = jest.spyOn(Station, "aggregate");
+    const fitting = (connectorTypes: string) => namesNear(JAKARTA, { connectorTypes });
+
+    expect(await fitting("CCS2")).toEqual(["CCS2 1 km"]);
+    expect(await fitting("CHAdeMO")).toEqual(["CHAdeMO 2 km"]);
+    expect(await fitting("Type2,CCS2")).toEqual(["CCS2 1 km", "Type2 3 km"]);
+    expect(query).toHaveBeenCalledTimes(3);
+    // The same question in another order.
+    expect(await fitting("CCS2,Type2,CCS2")).toEqual(["CCS2 1 km", "Type2 3 km"]);
+    expect(query).toHaveBeenCalledTimes(3);
+    query.mockRestore();
+  });
+
+  it.each(["Tesla", "CCS2,Tesla", ",", "ccs2"])("are not looked for with %j", async (plugs) => {
+    await expect(near(JAKARTA, { connectorTypes: plugs })).rejects.toMatchObject({ code: 422 });
+  });
+
+  it("are all of them when none is asked for", async () => {
+    await Station.insertMany([withPlug("CCS2", 1), withPlug("CHAdeMO", 2)]);
+    expect(await namesNear(JAKARTA, { connectorTypes: "" })).toHaveLength(2);
+  });
+});
+
 describe("demo stations", () => {
   const STATUSES = ["AVAILABLE", "BUSY", "OFFLINE"];
   const statusesNear = async (...args: Parameters<typeof near>) =>
@@ -190,6 +250,17 @@ describe("demo stations", () => {
 
     config.enableDemoData = false;
     expect(await namesNear(BALI, { radiusKm: 5 })).toEqual([]);
+    expect(await Station.countDocuments()).toBe(1);
+  });
+
+  // The map is not empty. There is just nothing for this car.
+  it("do not appear because of a plug that nobody has", async () => {
+    await makeStation({
+      ...JAKARTA,
+      location: toGeoPoint(JAKARTA.lat, JAKARTA.lng),
+      connectors: [connector("CCS2", 2)],
+    });
+    expect(await namesNear(JAKARTA, { connectorTypes: "CHAdeMO" })).toEqual([]);
     expect(await Station.countDocuments()).toBe(1);
   });
 });

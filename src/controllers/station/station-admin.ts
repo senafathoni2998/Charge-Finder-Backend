@@ -143,6 +143,7 @@ const changeStation = async (req: Request, session: ClientSession) => {
   if (status === "AVAILABLE" || status === "BUSY" || status === "OFFLINE") {
     if (station.status === "OFFLINE" && status !== "OFFLINE") {
       station.reopenedAt = new Date();
+      station.reportedBroken = false;
     }
     station.status = status;
   }
