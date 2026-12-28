@@ -1,4 +1,5 @@
 import { sphereKm, toSphere, type LatLng, type SpherePoint } from "../utils/geo";
+import { POOR_SCORE } from "./station-trust";
 
 /**
  * How much longer a road is than the straight line between two places. An estimate for
@@ -10,6 +11,9 @@ export const ROAD_FACTOR = 1.4;
 const SPEED_KMH = 60;
 // Leaving the road, plugging in and paying.
 const STOP_HOURS = 10 / 60;
+// For a stop where drivers say that one cannot charge. So long that a route only has one
+// when there is no other way, and then as few as possible.
+const UNRELIABLE_STOP_HOURS = 1000;
 
 // Planner tuning / product defaults. Overridable per-request in the controller.
 export const TRIP_DEFAULTS = {
@@ -20,6 +24,11 @@ export const TRIP_DEFAULTS = {
 };
 
 export type PlanStationConnector = { type: string; powerKW: number };
+export type PlanStationTrust = {
+  trustScore: number | null;
+  trustSampleCount: number;
+  reportedBroken: boolean;
+};
 export type PlanStation = {
   id: string;
   name?: string;
@@ -27,6 +36,8 @@ export type PlanStation = {
   lat: number;
   lng: number;
   connectors: PlanStationConnector[];
+  /** What drivers say about it, passed on with the stop. */
+  trust?: PlanStationTrust;
 };
 
 export type PlanParams = {
@@ -43,7 +54,13 @@ export type PlanParams = {
 };
 
 export type PlanStop = {
-  station: { id: string; name?: string; address?: string; lat: number; lng: number };
+  station: {
+    id: string;
+    name?: string;
+    address?: string;
+    lat: number;
+    lng: number;
+  } & Partial<PlanStationTrust>;
   connectorType: string;
   powerKW: number;
   distanceFromPrevKm: number;
@@ -123,6 +140,12 @@ const selectConnector = (
   return best;
 };
 
+/** Whether drivers say that one cannot charge there. */
+const isUnreliable = ({ trust }: PlanStation) =>
+  trust !== undefined &&
+  (trust.reportedBroken ||
+    (trust.trustScore !== null && trust.trustScore < POOR_SCORE));
+
 /** Somewhere the trip can go: its start, its destination, or a station to charge at. */
 type Place = {
   point: LatLng;
@@ -157,6 +180,7 @@ const leastHours = (place: Place) => place.hours + place.toDestinationKm / SPEED
 /**
  * Plans a range-aware trip: the fastest way to the destination that never touches the
  * last `bufferPercent` of the battery, with a stop to charge wherever that is needed.
+ * It avoids the stations where drivers could not charge, as far as that is possible.
  *
  * The car leaves every stop with the same charge, `chargeToPercent`, so what can follow
  * a stop does not depend on how one got there. That makes this a shortest path problem
@@ -244,7 +268,7 @@ export const planTrip = (
         if (next.stop) {
           const missing = chargeToPercent - (battery - percentFor(km));
           hours +=
-            STOP_HOURS +
+            (isUnreliable(next.stop.station) ? UNRELIABLE_STOP_HOURS : STOP_HOURS) +
             ((Math.max(0, missing) / 100) * batteryKwh) / next.stop.connector.powerKW;
         }
         if (hours < next.hours) {
@@ -298,6 +322,7 @@ export const planTrip = (
         address: station.address,
         lat: station.lat,
         lng: station.lng,
+        ...station.trust,
       },
       connectorType: connector.type,
       powerKW: connector.powerKW,

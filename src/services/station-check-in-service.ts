@@ -252,14 +252,18 @@ export const recomputeStationTrust = async (
 };
 
 // How old a score may get before it is worked out again.
-const TRUST_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const TRUST_MAX_AGE_MS = DAY_MS;
+
+// The mark "reported as not working" is about a week, so a day late is a lot.
+const BROKEN_MAX_AGE_MS = 60 * 60 * 1000;
 
 // Per round. With a round every five minutes that is 57,600 stations a day, and one
 // round stays short enough not to get in the way of someone starting a charge.
 const TRUST_REFRESH_BATCH = 200;
 
 /**
- * Works out again every score that is more than a day old.
+ * Works out again every score that is more than a day old, and every hour whether a
+ * station that is reported as not working still is.
  *
  * A score is only computed when someone reports, but it also has to change when
  * nobody does: reports lose weight, and after 60 days they no longer count. Without
@@ -275,8 +279,16 @@ export const refreshStaleTrust = async (
   try {
     stale = await Station.find(
       {
-        trustSampleCount: { $gt: 0 },
-        trustUpdatedAt: { $lt: new Date(now.getTime() - TRUST_MAX_AGE_MS) },
+        $or: [
+          {
+            trustSampleCount: { $gt: 0 },
+            trustUpdatedAt: { $lt: new Date(now.getTime() - TRUST_MAX_AGE_MS) },
+          },
+          {
+            reportedBroken: true,
+            trustUpdatedAt: { $lt: new Date(now.getTime() - BROKEN_MAX_AGE_MS) },
+          },
+        ],
       },
       { _id: 1 },
     )

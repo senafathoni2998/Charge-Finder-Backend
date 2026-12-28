@@ -13,6 +13,8 @@ const reservationSchema = new Schema(
   {
     user: { type: Types.ObjectId, ref: "User", required: true },
     station: { type: Types.ObjectId, ref: "Station", required: true },
+    // What the station was called. Only written when it is deleted.
+    stationName: { type: String },
     connectorType: {
       type: String,
       enum: ["CCS2", "Type2", "CHAdeMO"],

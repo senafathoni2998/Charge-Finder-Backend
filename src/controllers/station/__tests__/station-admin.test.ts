@@ -1,4 +1,5 @@
-// Changing a station is tested in __dbtests__/edit-station.test.ts.
+// Changing and deleting a station are tested in __dbtests__/edit-station.test.ts and
+// __dbtests__/delete-station.test.ts.
 import { addStation, deleteStation } from "../station-admin";
 import Station from "../../../models/station";
 import HttpError from "../../../models/http-error";
@@ -35,7 +36,6 @@ const buildReq = (body: Record<string, unknown>) => ({ body });
 
 const buildStationDoc = () => ({
   save: jest.fn(),
-  deleteOne: jest.fn(),
   toObject: jest.fn(),
   set: jest.fn(),
   name: "Old Name",
@@ -116,25 +116,6 @@ describe("station-admin controllers", () => {
   });
 
   describe("deleteStation", () => {
-    it("deletes the station and returns confirmation", async () => {
-      const stationDoc = buildStationDoc();
-      StationMock.findById.mockResolvedValue(stationDoc);
-      stationDoc.deleteOne.mockResolvedValue(undefined);
-
-      const req = buildReq({ stationId: "station-3" });
-      const res = buildRes();
-      const next = jest.fn();
-
-      await deleteStation(req as any, res as any, next);
-
-      expect(stationDoc.deleteOne).toHaveBeenCalled();
-      expect(res.status).toHaveBeenCalledWith(200);
-      expect(res.json).toHaveBeenCalledWith({
-        message: "Station deleted successfully!",
-      });
-      expect(next).not.toHaveBeenCalled();
-    });
-
     it("returns 404 when the station cannot be found", async () => {
       StationMock.findById.mockResolvedValue(null);
       const req = buildReq({ stationId: "missing-station" });

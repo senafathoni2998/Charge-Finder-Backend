@@ -193,7 +193,9 @@ export const buildReservationPayload = (
 
   return {
     id: resolveId(reservation.id ?? reservation._id),
-    station: shapeRef(reservation.station, ["name", "address", "status"]),
+    station:
+      shapeRef(reservation.station, ["name", "address", "status"]) ??
+      (reservation.stationName ? { id: null, name: reservation.stationName } : null),
     connectorType: reservation.connectorType ?? null,
     startTime: reservation.startTime ?? null,
     endTime: reservation.endTime ?? null,

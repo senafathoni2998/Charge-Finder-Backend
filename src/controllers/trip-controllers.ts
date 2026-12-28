@@ -207,6 +207,12 @@ const toPlanStation = (doc: Record<string, unknown>): PlanStation => ({
         powerKW: typeof c.powerKW === "number" ? c.powerKW : 0,
       }))
     : [],
+  trust: {
+    trustScore: typeof doc.trustScore === "number" ? doc.trustScore : null,
+    trustSampleCount:
+      typeof doc.trustSampleCount === "number" ? doc.trustSampleCount : 0,
+    reportedBroken: doc.reportedBroken === true,
+  },
 });
 
 const geoNearWithin = (center: LatLng, radiusKm: number, limit: number) =>

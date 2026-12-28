@@ -3,6 +3,8 @@ import { validationResult } from "express-validator";
 import mongoose, { type ClientSession } from "mongoose";
 
 import HttpError, { toHttpError } from "../../models/http-error";
+import ChargingTicket from "../../models/charging-ticket";
+import Reservation from "../../models/reservation";
 import Station, { toGeoPoint } from "../../models/station";
 import { possibleFreePorts } from "../../services/free-ports";
 import { invalidateStation } from "../../services/station-cache";
@@ -223,10 +225,12 @@ const updateStation = async (
  * Deletes a charging station from the network
  * 
  * @purpose Admin endpoint to remove a station from the system
- * @validates Checks station exists before deletion
+ * @validates The station exists, and nobody is charging there
+ * @behavior Cancels the reservations that are not over yet
  * @body stationId
  * @returns JSON response confirming deletion
- * @warning This does not cascade delete related charging tickets - handle with care
+ * @warning Tickets that were bought but not used stay behind without a station. Once
+ *   people really pay for them, they need their money back.
  */
 const deleteStation = async (
   req: Request,
@@ -258,11 +262,33 @@ const deleteStation = async (
   const featuredImagePath = station.featuredImage;
 
   try {
-    await station.deleteOne();
+    // In one step with the check. Starting to charge writes to the station as well, so
+    // when both happen at once, one of them starts over and sees what the other did.
+    await mongoose.connection.transaction(async (session) => {
+      const inUse = await ChargingTicket.exists({
+        station: stationId,
+        chargingStatus: "IN_PROGRESS",
+      }).session(session);
+      if (inUse) {
+        throw new HttpError(
+          "Somebody is charging at this station. Take it offline, and delete it when they are done.",
+          409
+        );
+      }
+      await Station.deleteOne({ _id: stationId }, { session });
+      await Reservation.updateMany(
+        { station: stationId },
+        { stationName: station.name },
+        { session }
+      );
+      await Reservation.updateMany(
+        { station: stationId, status: "ACTIVE", endTime: { $gt: new Date() } },
+        { status: "CANCELLED" },
+        { session }
+      );
+    });
   } catch (err) {
-    return next(
-      new HttpError("Deleting station failed, please try again.", 500)
-    );
+    return next(toHttpError(err, "Deleting station failed, please try again."));
   }
 
   if (featuredImagePath) {

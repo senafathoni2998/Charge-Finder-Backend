@@ -136,6 +136,23 @@ describe("a station that is reported as not working", () => {
     expect((await Station.findById(station._id).lean())?.reportedBroken).toBe(false);
   });
 
+  // Until then its page says "reported as not working" above "no reports this week".
+  it("stops being that within about an hour, not a day", async () => {
+    const station = await makeStation();
+    await report(station, person(), HOURS_IN_A_WEEK - 1, "BROKEN");
+    expect(await flagged(station)).toBe(true);
+
+    await refreshStaleTrust(new Date(Date.now() + 1.1 * HOUR));
+    expect((await Station.findById(station._id).lean())?.reportedBroken).toBe(false);
+  });
+
+  it("is not looked at again in every round", async () => {
+    const station = await makeStation();
+    await report(station, person(), 1, "BROKEN");
+    expect(await flagged(station)).toBe(true);
+    expect(await refreshStaleTrust(new Date(Date.now() + 0.9 * HOUR))).toBe(0);
+  });
+
   it("is not any more once an admin has put it back online", async () => {
     const station = await makeStation();
     await report(station, person(), 1, "BROKEN");

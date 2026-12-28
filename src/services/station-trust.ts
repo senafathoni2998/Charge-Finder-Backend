@@ -52,6 +52,9 @@ export const TRUST_HALF_LIFE_MS = 7 * 24 * 60 * 60 * 1000;
 // Below this many different people the score is withheld rather than shown.
 export const MIN_CONFIDENT_SAMPLES = 4;
 
+// Below this score most drivers could not charge. The same as in trustLevel of the frontend.
+export const POOR_SCORE = 40;
+
 // Reports older than this contribute nothing worth the arithmetic (weight < 1%).
 export const TRUST_WINDOW_MS = 60 * 24 * 60 * 60 * 1000;
 

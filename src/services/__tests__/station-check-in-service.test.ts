@@ -187,9 +187,11 @@ describe("refreshStaleTrust", () => {
     await refreshStaleTrust(NOW);
 
     const [filter] = Station.find.mock.calls[0];
-    expect(filter.trustUpdatedAt.$lt).toEqual(new Date(NOW.getTime() - DAY_MS));
-    // A station without reports has no score that could expire.
-    expect(filter.trustSampleCount).toEqual({ $gt: 0 });
+    expect(filter.$or[0]).toEqual({
+      trustUpdatedAt: { $lt: new Date(NOW.getTime() - DAY_MS) },
+      // A station without reports has no score that could expire.
+      trustSampleCount: { $gt: 0 },
+    });
     expect(chain.sort).toHaveBeenCalledWith({ trustUpdatedAt: 1 });
     // MongoDB takes 0 for "no limit".
     expect(chain.limit).toHaveBeenCalledWith(200);

@@ -272,7 +272,7 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 | GET | `/api/stations/:stationId/check-ins` | public | What drivers found in the last 7 days: everybody once, without names, places or notes |
 | POST | `/api/stations/add-station` | admin | Create a station |
 | PATCH | `/api/stations/update-station` | admin | Update a station |
-| DELETE | `/api/stations/delete-station` | admin | Delete a station |
+| DELETE | `/api/stations/delete-station` | admin | Delete a station and cancel the reservations there that are not over yet. Refused (409) while somebody is charging at it |
 | POST | `/api/stations/request-ticket` | auth | Create a `REQUESTED` charging ticket with a fixed price. `ticketKwh` is required, and sold by the tenth. `expectedAmountIdr` is the price the caller was shown. Replaces the caller's unused ticket for this station. 409 when that is not the price any more, when the station is offline or has no usable price, while the caller is charging there, or when they hold a paid ticket for it |
 | POST | `/api/stations/start-charging` | auth | Start charging on a ticket; ticket, port and car change in one transaction; broadcasts `started`. One running session per account (409). The connector must be on the car (422). Optional `batteryPercent` (0-100) is the starting level and is saved to the car. A session takes at least 30 seconds |
 | PATCH | `/api/stations/charging-progress` | auth | Recompute progress; auto-finalizes at 100%; broadcasts `progress`/`completed` |
@@ -299,7 +299,7 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
-| POST | `/api/trips/plan` | auth | Compute a range-aware charging-stop plan (stateless) |
+| POST | `/api/trips/plan` | auth | Compute a range-aware charging-stop plan (stateless). Avoids stations that drivers report as not working, and says so with the stop when there is no other way |
 | POST | `/api/trips/` | auth | Compute and **save** a plan (feasible plans only; 201) |
 | GET | `/api/trips/` | auth | Caller's saved trips, newest first |
 | GET | `/api/trips/:tripId` | owner | A single saved trip |
