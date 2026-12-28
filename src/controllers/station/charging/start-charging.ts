@@ -1,39 +1,239 @@
 import { Request, Response, NextFunction } from "express";
 import { validationResult } from "express-validator";
+import mongoose, { type ClientSession } from "mongoose";
 
-import HttpError from "../../../models/http-error";
+import HttpError, { toHttpError } from "../../../models/http-error";
 import Station from "../../../models/station";
 import ChargingTicket from "../../../models/charging-ticket";
 import Vehicle from "../../../models/vehicle";
 import {
   broadcastChargingProgress,
   buildChargingProgressKey,
-  clearChargingProgressTimer,
   ensureChargingProgressTimer,
 } from "../../../realtime/charging-progress";
 import {
+  MIN_CHARGING_DURATION_MS,
   adjustStationConnectorAvailability,
   buildChargingTicketPayload,
   calculateChargingDurationMs,
   setVehicleChargingStatus,
+  updateVehicleBatteryPercentage,
 } from "../../../services/charging-ticket-service";
+import { isDuplicateKeyError } from "../../../utils/duplicate-key";
 import {
+  carHasConnector,
   isChargingSpeedSupported,
   resolveChargingSpeed,
 } from "../station-charging-helpers";
-import { resolveConnectorType } from "./shared";
+import { BUSY_HERE, resolveConnectorType } from "./shared";
+
+const BUSY_ELSEWHERE =
+  "You already have a charging session in progress at another station.";
+
+// Optional "notify me at this battery %" threshold. Normalized to an integer in
+// [1, 99], or null when absent/invalid (notifications are opt-in).
+const parseNotifyAtPercent = (value: unknown) => {
+  if (value === undefined || value === null || value === "") {
+    return null;
+  }
+  const percent = Math.round(Number(value));
+  return Number.isFinite(percent) && percent >= 1 && percent <= 99
+    ? percent
+    : null;
+};
+
+type StartRequest = {
+  userId: string;
+  stationId: string;
+  connectorType?: unknown;
+  vehicleId?: unknown;
+  /** The level the driver reads off the car now. */
+  batteryPercent?: number | null;
+  notifyAtPercent?: unknown;
+};
+
+/**
+ * Turns an unused ticket into a running session, or throws why that cannot be done.
+ * All of it runs in one transaction: the ticket, the port and the car change
+ * together, or not at all.
+ */
+const beginSession = async (request: StartRequest, session: ClientSession) => {
+  const { userId, stationId } = request;
+
+  const running = await ChargingTicket.findOne({
+    user: userId,
+    chargingStatus: "IN_PROGRESS",
+  })
+    .select({ station: 1 })
+    .session(session);
+  if (running) {
+    throw new HttpError(
+      running.station.equals(stationId) ? BUSY_HERE : BUSY_ELSEWHERE,
+      409
+    );
+  }
+
+  const ticket = await ChargingTicket.findOne({
+    station: stationId,
+    user: userId,
+    status: { $in: ["REQUESTED", "PAID"] },
+    chargingStatus: "NOT_STARTED",
+  })
+    .sort({ createdAt: -1 })
+    .session(session);
+  if (!ticket) {
+    throw new HttpError("Active ticket not found.", 404);
+  }
+
+  const connectorType = resolveConnectorType(
+    typeof request.connectorType === "string"
+      ? request.connectorType
+      : ticket.connectorType
+  );
+  if (!connectorType) {
+    throw new HttpError("Connector type is required to start charging.", 422);
+  }
+
+  const station = await Station.findById(stationId).session(session);
+  if (!station) {
+    throw new HttpError("Station not found.", 404);
+  }
+  if (station.status === "OFFLINE") {
+    throw new HttpError("This station is offline.", 409);
+  }
+  if (!station.connectors.some(({ type }) => type === connectorType)) {
+    throw new HttpError(
+      "Requested connector type is not available at this station.",
+      422
+    );
+  }
+
+  const chargingSpeed = resolveChargingSpeed(ticket.chargingSpeed);
+  if (!isChargingSpeedSupported(station, chargingSpeed, connectorType)) {
+    throw new HttpError(
+      "Requested charging speed is not supported for the selected connector.",
+      422
+    );
+  }
+
+  // The car that was picked, else the one on the ticket, else the one in use.
+  const namedVehicle =
+    typeof request.vehicleId === "string" ? request.vehicleId : ticket.vehicle;
+  const vehicle = await Vehicle.findOne({
+    owner: userId,
+    ...(namedVehicle ? { _id: namedVehicle } : { active: true }),
+  })
+    .sort({ _id: -1 })
+    .session(session);
+  if (!vehicle) {
+    throw namedVehicle
+      ? new HttpError("Vehicle not found.", 404)
+      : new HttpError("Vehicle is required to start charging.", 422);
+  }
+  if (!carHasConnector(vehicle, connectorType)) {
+    throw new HttpError(
+      "This vehicle doesn't have the selected connector.",
+      422
+    );
+  }
+
+  const given = await updateVehicleBatteryPercentage(
+    vehicle._id,
+    request.batteryPercent,
+    session
+  );
+  const batteryPercent = given.batteryPercent ?? vehicle.batteryPercent ?? null;
+
+  // Nothing can be added, so the session would end at once and take the ticket.
+  if (batteryPercent !== null && batteryPercent >= 100) {
+    throw new HttpError("This vehicle's battery is already full.", 409);
+  }
+
+  const percentFromKwh =
+    ticket.ticketKwh && vehicle.batteryCapacity
+      ? (ticket.ticketKwh / vehicle.batteryCapacity) * 100
+      : null;
+  const targetBatteryPercent =
+    batteryPercent === null || percentFromKwh === null
+      ? null
+      : Math.min(100, batteryPercent + percentFromKwh);
+
+  // An empty battery is the most room there can be, when the level is not known.
+  const roomKwh = vehicle.batteryCapacity
+    ? (vehicle.batteryCapacity * (100 - (batteryPercent ?? 0))) / 100
+    : Infinity;
+
+  // Never less than the minimum. The level, the ticket and the capacity all come from
+  // the driver, and a session that is over at once opens the station's reviews.
+  // Without a level only the time for the ticket's kWh is known.
+  const chargingDurationMs = Math.max(
+    MIN_CHARGING_DURATION_MS,
+    batteryPercent === null && percentFromKwh !== null
+      ? calculateChargingDurationMs(0, chargingSpeed, percentFromKwh)
+      : calculateChargingDurationMs(
+          batteryPercent,
+          chargingSpeed,
+          targetBatteryPercent
+        )
+  );
+
+  // Cap the notify-at threshold to the battery % this session can actually reach
+  // (its target). A threshold above the reachable target could never fire as a
+  // distinct event; capping makes the alert deliverable (at/just before completion).
+  let notifyAtPercent = parseNotifyAtPercent(request.notifyAtPercent);
+  if (notifyAtPercent !== null && targetBatteryPercent !== null) {
+    const reachable = Math.round(targetBatteryPercent);
+    if (notifyAtPercent > reachable) {
+      notifyAtPercent = reachable >= 1 ? reachable : null;
+    }
+  }
+
+  const port = await adjustStationConnectorAvailability(
+    stationId,
+    connectorType,
+    -1,
+    session
+  );
+  if (!port.ok) {
+    throw new HttpError(
+      "No available ports for the selected connector type.",
+      409
+    );
+  }
+
+  ticket.set({
+    vehicle: vehicle._id,
+    connectorType,
+    chargingSpeed,
+    chargingStatus: "IN_PROGRESS",
+    portReserved: true,
+    startedAt: new Date(),
+    progressPercent: 0,
+    chargingDurationMs,
+    deliverableKwh: ticket.ticketKwh
+      ? Math.min(ticket.ticketKwh, roomKwh)
+      : undefined,
+    startingBatteryPercent: batteryPercent ?? undefined,
+    targetBatteryPercent: targetBatteryPercent ?? undefined,
+    notifyAtPercent,
+    notifyAtReachedAt: null,
+  });
+  await ticket.save({ session });
+  await setVehicleChargingStatus(vehicle.id, "CHARGING", session);
+
+  return ticket;
+};
 
 /**
  * Starts a charging session at a station
  * 
  * @purpose Endpoint to begin charging after ticket is requested/paid
- * @validation Checks for conflicting sessions, available connectors, and vehicle requirements
+ * @validation One running session per account; station online, plug on the car, port free
  * @behavior Reserves connector port, calculates charging duration, updates vehicle status
  * @realtime Starts progress timer and broadcasts charging started event via WebSocket
- * @body stationId, connectorType (optional), vehicleId (optional)
+ * @body stationId, connectorType, vehicleId, batteryPercent, notifyAtPercent (all but the first optional)
  * @returns JSON response with started charging ticket details
  * @note Automatically uses active vehicle if vehicleId not provided
- * @connectorReservation Decrements available ports atomically to prevent overbooking
  */
 const startCharging = async (
   req: Request & { user?: { id: string } },
@@ -47,341 +247,26 @@ const startCharging = async (
     );
   }
 
-  const { stationId, connectorType, vehicleId, notifyAtPercent } = req.body;
+  const { stationId } = req.body;
   const sessionUserId = req.user?.id;
-
-  // Optional "notify me at this battery %" threshold. Normalized to an integer in
-  // [1, 99], or null when absent/invalid (notifications are opt-in).
-  const parsedNotifyAtPercent =
-    notifyAtPercent === undefined ||
-    notifyAtPercent === null ||
-    notifyAtPercent === ""
-      ? null
-      : (() => {
-          const n = Math.round(Number(notifyAtPercent));
-          return Number.isFinite(n) && n >= 1 && n <= 99 ? n : null;
-        })();
 
   if (!sessionUserId) {
     return next(new HttpError("Authentication required.", 401));
   }
 
+  let ticket: Awaited<ReturnType<typeof beginSession>>;
   try {
-    const activeChargingTicket = await ChargingTicket.findOne({
-      user: sessionUserId,
-      chargingStatus: "IN_PROGRESS",
-      station: { $ne: stationId },
-    }).select({ _id: 1 });
-
-    if (activeChargingTicket) {
-      return next(
-        new HttpError(
-          "You already have a charging session in progress at another station.",
-          409
-        )
-      );
-    }
+    // Starts over when it meets another write, such as the same request from a
+    // second tab. That one then finds the session of the first.
+    ticket = await mongoose.connection.transaction((session) =>
+      beginSession({ ...req.body, userId: sessionUserId }, session)
+    );
   } catch (err) {
     return next(
-      new HttpError("Starting charging failed, please try again.", 500)
+      isDuplicateKeyError(err)
+        ? new HttpError(BUSY_HERE, 409)
+        : toHttpError(err, "Starting charging failed, please try again.")
     );
-  }
-
-  let ticket;
-  try {
-    ticket = await ChargingTicket.findOne({
-      station: stationId,
-      user: sessionUserId,
-      status: { $in: ["REQUESTED", "PAID"] },
-    }).sort({ createdAt: -1 });
-  } catch (err) {
-    return next(
-      new HttpError("Starting charging failed, please try again.", 500)
-    );
-  }
-
-  if (!ticket) {
-    return next(new HttpError("Active ticket not found.", 404));
-  }
-
-  const selectedConnectorType = resolveConnectorType(
-    typeof connectorType === "string" ? connectorType : ticket.connectorType
-  );
-
-  if (!selectedConnectorType) {
-    return next(
-      new HttpError("Connector type is required to start charging.", 422)
-    );
-  }
-
-  let station;
-  try {
-    station = await Station.findById(stationId);
-  } catch (err) {
-    return next(
-      new HttpError("Starting charging failed, please try again.", 500)
-    );
-  }
-
-  if (!station) {
-    return next(new HttpError("Station not found.", 404));
-  }
-
-  if (
-    !station.connectors.some((connector: { type: string }) => {
-      return connector.type === selectedConnectorType;
-    })
-  ) {
-    return next(
-      new HttpError(
-        "Requested connector type is not available at this station.",
-        422
-      )
-    );
-  }
-
-  const resolvedChargingSpeed = resolveChargingSpeed(ticket.chargingSpeed);
-  if (
-    !isChargingSpeedSupported(
-      station,
-      resolvedChargingSpeed,
-      selectedConnectorType
-    )
-  ) {
-    return next(
-      new HttpError(
-        "Requested charging speed is not supported for the selected connector.",
-        422
-      )
-    );
-  }
-
-  if (ticket.chargingSpeed !== resolvedChargingSpeed) {
-    ticket.chargingSpeed = resolvedChargingSpeed;
-  }
-
-  let selectedVehicleId: string | null = null;
-  let selectedVehicleBatteryPercent: number | null = null;
-  let selectedVehicleBatteryCapacity: number | null = null;
-  if (typeof vehicleId === "string") {
-    let vehicle;
-    try {
-      vehicle = await Vehicle.findOne({
-        _id: vehicleId,
-        owner: sessionUserId,
-      });
-    } catch (err) {
-      return next(
-        new HttpError("Starting charging failed, please try again.", 500)
-      );
-    }
-
-    if (!vehicle) {
-      return next(new HttpError("Vehicle not found.", 404));
-    }
-
-    selectedVehicleId = vehicle._id.toString();
-    selectedVehicleBatteryPercent =
-      typeof vehicle.batteryPercent === "number"
-        ? vehicle.batteryPercent
-        : null;
-    selectedVehicleBatteryCapacity =
-      typeof vehicle.batteryCapacity === "number" &&
-      Number.isFinite(vehicle.batteryCapacity)
-        ? vehicle.batteryCapacity
-        : null;
-    ticket.vehicle = vehicle._id;
-  } else if (ticket.vehicle) {
-    selectedVehicleId =
-      ticket.vehicle?.toString?.() ?? ticket.vehicle?.id ?? ticket.vehicle;
-  } else {
-    let activeVehicle = null;
-    try {
-      activeVehicle = await Vehicle.findOne({
-        owner: sessionUserId,
-        active: true,
-      }).sort({ _id: -1 });
-    } catch (err) {
-      return next(
-        new HttpError("Starting charging failed, please try again.", 500)
-      );
-    }
-
-    if (activeVehicle) {
-      selectedVehicleId = activeVehicle._id.toString();
-      selectedVehicleBatteryPercent =
-        typeof activeVehicle.batteryPercent === "number"
-          ? activeVehicle.batteryPercent
-          : null;
-      selectedVehicleBatteryCapacity =
-        typeof activeVehicle.batteryCapacity === "number" &&
-        Number.isFinite(activeVehicle.batteryCapacity)
-          ? activeVehicle.batteryCapacity
-          : null;
-      ticket.vehicle = activeVehicle._id;
-    }
-  }
-
-  if (!selectedVehicleId) {
-    return next(new HttpError("Vehicle is required to start charging.", 422));
-  }
-
-  if (selectedVehicleBatteryPercent === null) {
-    try {
-      const vehicle = await Vehicle.findOne(
-        { _id: selectedVehicleId, owner: sessionUserId },
-        { batteryPercent: 1, batteryCapacity: 1 }
-      ).lean();
-
-      if (!vehicle) {
-        return next(new HttpError("Vehicle not found.", 404));
-      }
-
-      selectedVehicleBatteryPercent =
-        typeof vehicle.batteryPercent === "number"
-          ? vehicle.batteryPercent
-          : null;
-      selectedVehicleBatteryCapacity =
-        typeof vehicle.batteryCapacity === "number" &&
-        Number.isFinite(vehicle.batteryCapacity)
-          ? vehicle.batteryCapacity
-          : null;
-    } catch (err) {
-      return next(
-        new HttpError("Starting charging failed, please try again.", 500)
-      );
-    }
-  }
-
-  let targetBatteryPercent: number | null = null;
-  if (
-    typeof selectedVehicleBatteryPercent === "number" &&
-    Number.isFinite(selectedVehicleBatteryPercent) &&
-    typeof ticket.ticketKwh === "number" &&
-    Number.isFinite(ticket.ticketKwh) &&
-    ticket.ticketKwh > 0 &&
-    typeof selectedVehicleBatteryCapacity === "number" &&
-    Number.isFinite(selectedVehicleBatteryCapacity) &&
-    selectedVehicleBatteryCapacity > 0
-  ) {
-    const percentFromKwh =
-      (ticket.ticketKwh / selectedVehicleBatteryCapacity) * 100;
-    targetBatteryPercent = Math.min(
-      100,
-      Math.max(0, selectedVehicleBatteryPercent + percentFromKwh)
-    );
-  }
-
-  const chargingDurationMs = calculateChargingDurationMs(
-    selectedVehicleBatteryPercent,
-    ticket.chargingSpeed,
-    targetBatteryPercent
-  );
-
-  // Atomically claim the port reservation so two concurrent start requests can't
-  // each reserve a port for the same ticket: only the request that flips
-  // portReserved false->true goes on to reserve a physical port.
-  let reservedConnector = false;
-  const reservationClaim = await ChargingTicket.findOneAndUpdate(
-    { _id: ticket.id, portReserved: { $ne: true } },
-    { $set: { portReserved: true } }
-  );
-
-  if (reservationClaim) {
-    try {
-      const reserveResult = await adjustStationConnectorAvailability(
-        stationId,
-        selectedConnectorType,
-        -1
-      );
-
-      if (!reserveResult.ok) {
-        // Release the claim so the ticket isn't left "reserved" with no port.
-        await ChargingTicket.updateOne(
-          { _id: ticket.id },
-          { $set: { portReserved: false } }
-        ).catch(() => undefined);
-        return next(
-          new HttpError(
-            "No available ports for the selected connector type.",
-            409
-          )
-        );
-      }
-      reservedConnector = true;
-    } catch (err) {
-      await ChargingTicket.updateOne(
-        { _id: ticket.id },
-        { $set: { portReserved: false } }
-      ).catch(() => undefined);
-      return next(
-        new HttpError("Starting charging failed, please try again.", 500)
-      );
-    }
-  }
-
-  ticket.portReserved = true;
-  ticket.chargingStatus = "IN_PROGRESS";
-  ticket.startedAt = ticket.startedAt ?? new Date();
-  ticket.completedAt = undefined;
-  ticket.progressPercent = 0;
-  ticket.connectorType = selectedConnectorType;
-  ticket.chargingDurationMs = chargingDurationMs;
-  if (
-    typeof selectedVehicleBatteryPercent === "number" &&
-    Number.isFinite(selectedVehicleBatteryPercent)
-  ) {
-    ticket.startingBatteryPercent = selectedVehicleBatteryPercent;
-  }
-  if (typeof targetBatteryPercent === "number") {
-    ticket.set("targetBatteryPercent", targetBatteryPercent);
-  }
-  // Cap the notify-at threshold to the battery % this session can actually reach
-  // (its target). A threshold above the reachable target could never fire as a
-  // distinct event; capping makes the alert deliverable (at/just before completion).
-  let notifyThreshold = parsedNotifyAtPercent;
-  if (
-    notifyThreshold != null &&
-    typeof targetBatteryPercent === "number" &&
-    Number.isFinite(targetBatteryPercent)
-  ) {
-    const reachableTarget = Math.round(targetBatteryPercent);
-    if (notifyThreshold > reachableTarget) {
-      notifyThreshold = reachableTarget >= 1 ? reachableTarget : null;
-    }
-  }
-  // Set the notify-at threshold and (re)arm the one-shot guard for this session so
-  // a restart can notify again.
-  ticket.set("notifyAtPercent", notifyThreshold);
-  ticket.set("notifyAtReachedAt", null);
-
-  try {
-    await ticket.save();
-  } catch (err) {
-    if (reservedConnector) {
-      try {
-        await adjustStationConnectorAvailability(
-          stationId,
-          selectedConnectorType,
-          1
-        );
-      } catch (rollbackErr) {
-        // Ignore rollback failures; the connector count will be reconciled later.
-      }
-      await ChargingTicket.updateOne(
-        { _id: ticket.id },
-        { $set: { portReserved: false } }
-      ).catch(() => undefined);
-    }
-    return next(
-      new HttpError("Starting charging failed, please try again.", 500)
-    );
-  }
-
-  try {
-    await setVehicleChargingStatus(selectedVehicleId, "CHARGING");
-  } catch (err) {
-    // Best-effort: charging should not fail due to vehicle status update.
   }
 
   const ticketPayload = await buildChargingTicketPayload(ticket, {
@@ -397,10 +282,6 @@ const startCharging = async (
     }
   );
 
-  // Clear any existing timer first so a restart (e.g. with a changed notify-at
-  // threshold) rebuilds the snapshot the timer reads from, instead of keeping a
-  // stale one — ensureChargingProgressTimer no-ops when a timer already exists.
-  clearChargingProgressTimer(ticket.id);
   ensureChargingProgressTimer(ticket);
 
   res.status(200).json({

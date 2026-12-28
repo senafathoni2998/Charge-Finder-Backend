@@ -8,6 +8,7 @@ const CHARGING_SPEED_MAX_DURATION_MS: Record<ChargingSpeed, number> = {
 
 export const CHARGING_DURATION_MS = CHARGING_SPEED_MAX_DURATION_MS.NORMAL;
 export const CHARGING_PERCENT_INTERVAL_MS = 30 * 1000;
+export const MIN_CHARGING_DURATION_MS = 30 * 1000;
 
 export const resolveChargingSpeed = (value: unknown): ChargingSpeed => {
   if (value === "FAST" || value === "ULTRA_FAST" || value === "NORMAL") {

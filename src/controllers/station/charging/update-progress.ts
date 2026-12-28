@@ -50,10 +50,15 @@ const updateChargingProgress = async (
 
   let ticket;
   try {
+    // Refresh-only: this endpoint reports progress for a session that
+    // start-charging already began. Matching NOT_STARTED here would let a bare
+    // PATCH start a session, skipping port reservation, connector validation and
+    // the cross-station conflict check that only start-charging performs.
     ticket = await ChargingTicket.findOne({
       station: stationId,
       user: sessionUserId,
       status: { $in: ["REQUESTED", "PAID"] },
+      chargingStatus: "IN_PROGRESS",
     }).sort({ createdAt: -1 });
   } catch (err) {
     return next(
@@ -62,10 +67,12 @@ const updateChargingProgress = async (
   }
 
   if (!ticket) {
-    return next(new HttpError("Active ticket not found.", 404));
+    return next(new HttpError("Active charging session not found.", 404));
   }
 
-  ticket.chargingStatus = "IN_PROGRESS";
+  // IN_PROGRESS without startedAt is an invariant violation (start-charging always
+  // stamps it). Repair rather than divide by an undefined start below; the guard
+  // means this can never re-stamp a live session.
   if (!ticket.startedAt) {
     ticket.startedAt = new Date();
   }
@@ -98,7 +105,7 @@ const updateChargingProgress = async (
 
     try {
       // History + battery are written inside the finalize transaction.
-      await finalizeChargingTicket(ticket.id, sessionUserId, {
+      const ended = await finalizeChargingTicket(ticket.id, sessionUserId, {
         ticketSnapshot: completedTicket,
         outcome: "COMPLETED",
         endedAt: completedAt,
@@ -108,6 +115,9 @@ const updateChargingProgress = async (
             : null,
       });
       clearChargingProgressTimer(ticket.id);
+      if (!ended) {
+        return next(new HttpError("Active charging session not found.", 404));
+      }
     } catch (err) {
       return next(
         new HttpError("Completing charging failed, please try again.", 500)

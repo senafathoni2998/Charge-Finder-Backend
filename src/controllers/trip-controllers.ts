@@ -15,13 +15,15 @@ import {
   type TripPlan,
 } from "../services/trip-planner-service";
 
-type SessionReq = Request & {
+type SessionReq<P = Request["params"]> = Request<P> & {
   user?: { id: string; role?: "admin" | "user" };
 };
 
 const CONNECTOR_TYPES = ["CCS2", "Type2", "CHAdeMO"];
 // Bound the candidate-station geo query so a very long trip can't scan the world.
 const MAX_CANDIDATE_STATIONS = 1000;
+// Saving one costs nothing, and all of them end up in one answer.
+const MAX_LISTED = 100;
 
 const resolveSessionUser = (req: SessionReq) => {
   const user = req.user ?? req.session?.user;
@@ -120,11 +122,19 @@ const resolvePlanInputs = async (
     };
   }
 
+  // Full is only assumed when no car was chosen. A car whose level nobody knows could
+  // be nearly empty.
   const startBatteryPercent =
     asNumber(body.startBatteryPercent) ??
-    (typeof vehicle?.batteryPercent === "number"
-      ? (vehicle.batteryPercent as number)
-      : 100);
+    asNumber(vehicle ? vehicle.batteryPercent : 100);
+  if (startBatteryPercent === undefined) {
+    return {
+      error: new HttpError(
+        "Enter your battery level to plan with this vehicle.",
+        422
+      ),
+    };
+  }
 
   const bufferPercent =
     asNumber(body.bufferPercent) ?? TRIP_DEFAULTS.BUFFER_PERCENT;
@@ -197,6 +207,12 @@ const toPlanStation = (doc: Record<string, unknown>): PlanStation => ({
         powerKW: typeof c.powerKW === "number" ? c.powerKW : 0,
       }))
     : [],
+  trust: {
+    trustScore: typeof doc.trustScore === "number" ? doc.trustScore : null,
+    trustSampleCount:
+      typeof doc.trustSampleCount === "number" ? doc.trustSampleCount : 0,
+    reportedBroken: doc.reportedBroken === true,
+  },
 });
 
 const geoNearWithin = (center: LatLng, radiusKm: number, limit: number) =>
@@ -207,6 +223,9 @@ const geoNearWithin = (center: LatLng, radiusKm: number, limit: number) =>
         distanceField: "distanceMeters",
         spherical: true,
         maxDistance: radiusKm * 1000,
+        // Whoever follows the plan would arrive there with an empty battery. One that is
+        // full at the moment stays: by the time they are there, it need not be.
+        query: { status: { $ne: "OFFLINE" } },
       },
     },
     { $limit: limit },
@@ -304,6 +323,7 @@ const runPlan = async (
       origin: inputs.origin,
       destination: inputs.destination,
       fullRangeKm: inputs.fullRangeKm,
+      efficiencyKwhPer100Km: inputs.efficiencyKwhPer100Km,
       startBatteryPercent: inputs.startBatteryPercent,
       bufferPercent: inputs.bufferPercent,
       chargeToPercent: inputs.chargeToPercent,
@@ -445,7 +465,10 @@ const getMyTrips = async (req: SessionReq, res: Response, next: NextFunction) =>
 
   let trips;
   try {
-    trips = await Trip.find({ user: userId }).sort({ createdAt: -1 }).lean();
+    trips = await Trip.find({ user: userId })
+      .sort({ createdAt: -1 })
+      .limit(MAX_LISTED)
+      .lean();
   } catch (err) {
     return next(new HttpError("Fetching trips failed, please try again later.", 500));
   }
@@ -459,7 +482,7 @@ const getMyTrips = async (req: SessionReq, res: Response, next: NextFunction) =>
  * Returns a single saved trip. Owner or admin only.
  * @authentication Required.
  */
-const getTripById = async (req: SessionReq, res: Response, next: NextFunction) => {
+const getTripById = async (req: SessionReq<{ tripId: string }>, res: Response, next: NextFunction) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
     return next(new HttpError("Invalid inputs passed, please check your data.", 422));
@@ -494,7 +517,7 @@ const getTripById = async (req: SessionReq, res: Response, next: NextFunction) =
  * Deletes a saved trip. Owner or admin only.
  * @authentication Required.
  */
-const deleteTrip = async (req: SessionReq, res: Response, next: NextFunction) => {
+const deleteTrip = async (req: SessionReq<{ tripId: string }>, res: Response, next: NextFunction) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
     return next(new HttpError("Invalid inputs passed, please check your data.", 422));

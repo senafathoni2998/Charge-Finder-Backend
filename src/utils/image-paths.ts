@@ -1,6 +1,8 @@
 import { promises as fs } from "fs";
 import path from "path";
 
+import { logger } from "../logger";
+
 const IMAGE_UPLOAD_ROOT = path.join("uploads", "images");
 const IMAGE_PUBLIC_ROOT = "uploads/images";
 
@@ -35,12 +37,22 @@ const resolvePublicImagePath = (imagePath: string) => {
   return path.resolve(relativePath);
 };
 
-const deletePublicImageFile = async (imagePath: string) => {
-  if (!isImagePublicPath(imagePath)) {
-    return;
+/**
+ * Deletes a photo nobody uses any more. Never throws: what it belonged to has been
+ * changed already, so "failed" would be wrong. Only the file would stay behind.
+ */
+const deleteImageFile = async (filePath: string) => {
+  try {
+    await fs.rm(filePath, { force: true });
+  } catch (err) {
+    logger.error({ err, filePath }, "Deleting a photo failed");
   }
-  const filePath = resolvePublicImagePath(imagePath);
-  await fs.unlink(filePath);
+};
+
+const deletePublicImageFile = async (imagePath: string) => {
+  if (isImagePublicPath(imagePath)) {
+    await deleteImageFile(resolvePublicImagePath(imagePath));
+  }
 };
 
 export {
@@ -48,5 +60,6 @@ export {
   IMAGE_PUBLIC_ROOT,
   getImageUploadDir,
   getPublicImagePathFromFile,
+  deleteImageFile,
   deletePublicImageFile,
 };

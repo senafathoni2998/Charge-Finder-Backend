@@ -1,5 +1,5 @@
 # ---- Build stage: compile TypeScript to dist/ (needs devDependencies) ----
-FROM node:20-alpine AS builder
+FROM node:24-alpine AS builder
 
 WORKDIR /app
 
@@ -11,7 +11,7 @@ COPY src ./src
 RUN npm run build
 
 # ---- Runtime stage: production dependencies + compiled output only ----
-FROM node:20-alpine AS runtime
+FROM node:24-alpine AS runtime
 
 WORKDIR /app
 
@@ -22,6 +22,11 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
 COPY --from=builder /app/dist ./dist
+
+# Whoever breaks into the app should not be root in here as well. Uploaded photos are
+# the only thing that it writes. A new volume takes over the owner of this folder.
+RUN mkdir -p uploads/images && chown -R node:node uploads
+USER node
 
 EXPOSE 5000
 

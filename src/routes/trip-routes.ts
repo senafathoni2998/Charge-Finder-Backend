@@ -1,5 +1,6 @@
 import express from "express";
 import { check } from "express-validator";
+import { idField } from "./validators";
 
 const router = express.Router();
 
@@ -11,7 +12,7 @@ const planValidators = [
   check("origin.lng").isFloat({ min: -180, max: 180 }),
   check("destination.lat").isFloat({ min: -90, max: 90 }),
   check("destination.lng").isFloat({ min: -180, max: 180 }),
-  check("vehicleId").optional().not().isEmpty(),
+  idField("vehicleId").optional(),
   check("rangeKm").optional().isFloat({ min: 0 }),
   check("startBatteryPercent").optional().isFloat({ min: 0, max: 100 }),
   check("bufferPercent").optional().isFloat({ min: 0, max: 90 }),
@@ -39,14 +40,14 @@ router.get("/", tripControllers.getMyTrips);
 // A single saved trip (owner or admin).
 router.get(
   "/:tripId",
-  [check("tripId").not().isEmpty()],
+  [idField("tripId")],
   tripControllers.getTripById
 );
 
 // Delete a saved trip (owner or admin).
 router.delete(
   "/:tripId",
-  [check("tripId").not().isEmpty()],
+  [idField("tripId")],
   tripControllers.deleteTrip
 );
 

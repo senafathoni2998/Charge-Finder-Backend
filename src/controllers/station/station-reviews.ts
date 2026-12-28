@@ -13,6 +13,7 @@ import {
   buildReviewPayload,
 } from "../../services/station-review-service";
 import { logger } from "../../logger";
+import { isDuplicateKeyError } from "../../utils/duplicate-key";
 
 // Pagination bounds for the reviews list (mirrors the bounded reads in station-read).
 const DEFAULT_REVIEW_LIMIT = 20;
@@ -36,9 +37,6 @@ const parseNonNegativeInt = (value: unknown): number | null => {
 const resolveSessionUserId = (
   req: Request & { user?: { id: string } }
 ): string | undefined => req.user?.id ?? req.session?.user?.id;
-
-const isDuplicateKeyError = (err: unknown): boolean =>
-  (err as { code?: number })?.code === 11000;
 
 // Re-derive the station's denormalized rating aggregates and drop its cache. This is a
 // best-effort side-effect of a review change: the review itself is already persisted,
@@ -70,7 +68,7 @@ const upsertReview = async (
   update: Record<string, unknown>
 ) => {
   const writeOptions = {
-    new: true,
+    returnDocument: "after" as const,
     setDefaultsOnInsert: true,
     runValidators: true,
     includeResultMetadata: true as const,
@@ -102,7 +100,7 @@ const upsertReview = async (
  * @query limit (default 20, max 100), offset (default 0)
  */
 const listStationReviews = async (
-  req: Request,
+  req: Request<{ stationId: string }>,
   res: Response,
   next: NextFunction
 ) => {
@@ -162,7 +160,7 @@ const listStationReviews = async (
  * @params stationId - Station ID from the URL.
  */
 const getMyStationReview = async (
-  req: Request & { user?: { id: string } },
+  req: Request<{ stationId: string }> & { user?: { id: string } },
   res: Response,
   next: NextFunction
 ) => {
@@ -212,7 +210,7 @@ const getMyStationReview = async (
  * @body rating (1-5, required), comment (optional, <= 1000 chars)
  */
 const createOrUpdateStationReview = async (
-  req: Request & { user?: { id: string } },
+  req: Request<{ stationId: string }> & { user?: { id: string } },
   res: Response,
   next: NextFunction
 ) => {
@@ -299,7 +297,7 @@ const createOrUpdateStationReview = async (
  * @params stationId - Station ID from the URL.
  */
 const deleteMyStationReview = async (
-  req: Request & { user?: { id: string } },
+  req: Request<{ stationId: string }> & { user?: { id: string } },
   res: Response,
   next: NextFunction
 ) => {
@@ -349,7 +347,7 @@ const deleteMyStationReview = async (
  * @params reviewId - Review ID from the URL.
  */
 const adminDeleteStationReview = async (
-  req: Request,
+  req: Request<{ reviewId: string }>,
   res: Response,
   next: NextFunction
 ) => {

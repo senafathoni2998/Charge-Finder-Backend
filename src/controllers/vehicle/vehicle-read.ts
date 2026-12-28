@@ -25,13 +25,8 @@ const getVehicles = asyncHandler(async (req, res) => {
     throw new UnauthorizedError("Authentication required.");
   }
 
-  const userWithVehicles = await User.findById(req.user.id).populate("vehicles");
-
-  if (!userWithVehicles || userWithVehicles.vehicles.length === 0) {
-    throw new NotFoundError("Could not find vehicles for the provided user id.");
-  }
-
-  const vehicleSnapshots = userWithVehicles.vehicles.map((vehicle: any) =>
+  const user = await User.findById(req.user.id).populate("vehicles");
+  const vehicleSnapshots = (user?.vehicles ?? []).map((vehicle: any) =>
     vehicle.toObject({ getters: true })
   );
 
@@ -39,7 +34,7 @@ const getVehicles = asyncHandler(async (req, res) => {
     vehicleSnapshots
   );
 
-  res.json({ vehicles: refreshedVehicles });
+  res.status(200).json({ vehicles: refreshedVehicles });
 });
 
 /**

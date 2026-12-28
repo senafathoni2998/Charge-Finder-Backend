@@ -6,7 +6,17 @@ import mongoose from "mongoose";
 import HttpError from "../models/http-error";
 import User from "../models/user";
 import Vehicle from "../models/vehicle";
+import ChargingHistory from "../models/charging-history";
 import ChargingTicket from "../models/charging-ticket";
+import Reservation from "../models/reservation";
+import StationCheckIn from "../models/station-check-in";
+import StationReview from "../models/station-review";
+import Trip from "../models/trip";
+import { clearChargingProgressTimer } from "../realtime/charging-progress";
+import { keepSignedIn } from "../services/account-session";
+import { adjustStationConnectorAvailability } from "../services/charging-ticket-service";
+import { findStationIssues } from "../services/station-issues";
+import { isDuplicateKeyError } from "../utils/duplicate-key";
 import {
   deletePublicImageFile,
   getPublicImagePathFromFile,
@@ -19,11 +29,42 @@ import {
  * @returns JSON response containing array of users (passwords excluded)
  * @security Only excludes password field from response for security
  */
+// An unbounded User.find() loaded every account — each carrying its embedded
+// vehicles and tickets arrays — into memory and serialized the lot. At any real
+// user count that is not a slow page but an out-of-memory crash of the whole
+// process, triggered by an admin opening a screen.
+const DEFAULT_USER_PAGE = 100;
+const MAX_USER_PAGE = 500;
+
+const parsePositiveInt = (value: unknown): number | null => {
+  const parsed = Number(Array.isArray(value) ? value[0] : value);
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : null;
+};
+
 const getUsers = async (req: Request, res: Response, next: NextFunction) => {
+  const requestedLimit = parsePositiveInt(req.query?.limit);
+  const limit = Math.min(
+    requestedLimit && requestedLimit > 0 ? requestedLimit : DEFAULT_USER_PAGE,
+    MAX_USER_PAGE,
+  );
+  const offset = parsePositiveInt(req.query?.offset) ?? 0;
+
   try {
-    // Fetch all users excluding password field for security
-    const users = await User.find().select("-password").lean();
-    res.status(200).json({ users });
+    const [users, total] = await Promise.all([
+      User.find()
+        .select("-password")
+        // _id is monotonic and unique, so pages cannot overlap or skip rows the
+        // way an unstable sort key can.
+        .sort({ _id: 1 })
+        .skip(offset)
+        .limit(limit)
+        .lean(),
+      User.countDocuments(),
+    ]);
+
+    // `total` is returned so the client can say "showing N of M" instead of
+    // presenting a truncated list as the entire user base.
+    res.status(200).json({ users, total, limit, offset });
   } catch (err) {
     return next(new HttpError("Fetching users failed, please try again.", 500));
   }
@@ -83,7 +124,11 @@ const createUser = async (req: Request, res: Response, next: NextFunction) => {
   try {
     await newUser.save();
   } catch (err) {
-    return next(new HttpError("Creating user failed, please try again.", 500));
+    return next(
+      isDuplicateKeyError(err)
+        ? new HttpError("User exists already.", 422)
+        : new HttpError("Creating user failed, please try again.", 500)
+    );
   }
 
   // Remove password from response object
@@ -97,19 +142,27 @@ const createUser = async (req: Request, res: Response, next: NextFunction) => {
   });
 };
 
+// An admin who removes themselves may be the last one, and then nobody is left to
+// undo it. Compares with the id from the database, because the address can spell
+// the same id in capitals.
+const isOwnAccount = (req: Pick<Request, "user">, user: { id: string }) =>
+  req.user !== undefined && req.user.id === user.id;
+
 /**
  * Updates an existing user's information
  * 
  * @purpose Admin endpoint to modify user details including role, profile image, and password
  * @validates Checks email uniqueness if email is being changed
  * @security Re-hashes password if provided, validates role changes
+ * @behavior Suspending cancels the reservations that are not over yet. Activating the
+ *   account again does not bring them back
  * @imageHandling Supports profile image upload via multer, deletes old image on update
  * @params userId - User ID from URL params
  * @body name, region, email, role, password (all optional)
  * @file Profile image file (optional, handled by multer middleware)
  * @returns JSON response with updated user details (password excluded)
  */
-const updateUser = async (req: Request, res: Response, next: NextFunction) => {
+const updateUser = async (req: Request<{ userId: string }>, res: Response, next: NextFunction) => {
   // Validate request data
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
@@ -119,7 +172,7 @@ const updateUser = async (req: Request, res: Response, next: NextFunction) => {
   }
 
   const { userId } = req.params;
-  const { name, region, email, role, password } = req.body;
+  const { name, region, email, role, password, status } = req.body;
 
   // Fetch user to update
   let user;
@@ -131,6 +184,14 @@ const updateUser = async (req: Request, res: Response, next: NextFunction) => {
 
   if (!user) {
     return next(new HttpError("User not found.", 404));
+  }
+
+  const ownAccount = isOwnAccount(req, user);
+  if (ownAccount && status === "suspended") {
+    return next(new HttpError("You can't suspend your own account.", 409));
+  }
+  if (ownAccount && role === "user") {
+    return next(new HttpError("You can't remove your own admin role.", 409));
   }
 
   // If email is being changed, verify it's not already in use
@@ -174,10 +235,18 @@ const updateUser = async (req: Request, res: Response, next: NextFunction) => {
     user.role = role;
   }
 
+  // The admin UI has been sending this field since before it existed on the
+  // schema, so the suspend/activate toggle silently no-opped and the chip snapped
+  // back. authMiddleware now enforces it on the next request.
+  if (status === "active" || status === "suspended") {
+    user.status = status;
+  }
+
   // Update password if provided (re-hash for security)
   if (typeof password === "string") {
     try {
       user.password = await bcrypt.hash(password, 12);
+      user.passwordChangedAt = new Date();
     } catch (err) {
       return next(
         new HttpError("Updating user failed, please try again.", 500)
@@ -187,23 +256,32 @@ const updateUser = async (req: Request, res: Response, next: NextFunction) => {
 
   // Save updated user to database
   try {
-    await user.save();
+    await mongoose.connection.transaction(async (session) => {
+      await user.save({ session });
+      if (status === "suspended") {
+        // They would keep ports from others, for somebody who cannot sign in.
+        await Reservation.updateMany(
+          { user: userId, status: "ACTIVE", endTime: { $gt: new Date() } },
+          { status: "CANCELLED" },
+          { session }
+        );
+      }
+    });
   } catch (err) {
-    return next(new HttpError("Updating user failed, please try again.", 500));
+    return next(
+      isDuplicateKeyError(err)
+        ? new HttpError("Email is already in use.", 422)
+        : new HttpError("Updating user failed, please try again.", 500)
+    );
+  }
+
+  if (ownAccount && typeof password === "string") {
+    await keepSignedIn(req, user);
   }
 
   // Clean up old profile image if it was replaced
   if (req.file && previousImagePath && previousImagePath !== nextImagePath) {
-    try {
-      await deletePublicImageFile(previousImagePath);
-    } catch (err) {
-      return next(
-        new HttpError(
-          "User updated, but removing the previous image failed.",
-          500
-        )
-      );
-    }
+    await deletePublicImageFile(previousImagePath);
   }
 
   // Remove password from response
@@ -218,16 +296,18 @@ const updateUser = async (req: Request, res: Response, next: NextFunction) => {
 };
 
 /**
- * Deletes a user and all associated data
+ * Deletes a user and what the app kept about them
  * 
  * @purpose Admin endpoint to completely remove a user from the system
- * @cascade Deletes all user's vehicles and charging tickets in a transaction
+ * @cascade Deletes the user's vehicles, charging tickets, charging history, reservations
+ *   and trips, and gives the port of a running session back. Reviews and condition
+ *   reports stay without a name, and the reports without the reporter's position
  * @transaction Uses MongoDB session to ensure atomic deletion of related data
  * @cleanup Removes user's profile image from file system after successful deletion
  * @params userId - User ID from URL params
  * @returns JSON response confirming deletion
  */
-const deleteUser = async (req: Request, res: Response, next: NextFunction) => {
+const deleteUser = async (req: Request<{ userId: string }>, res: Response, next: NextFunction) => {
   // Validate request data
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
@@ -250,45 +330,84 @@ const deleteUser = async (req: Request, res: Response, next: NextFunction) => {
     return next(new HttpError("User not found.", 404));
   }
 
-  const imagePath = user.image;
+  if (isOwnAccount(req, user)) {
+    return next(new HttpError("You can't delete your own account.", 409));
+  }
 
-  // Delete user and all related data in a transaction to ensure data consistency
+  let endedTickets: string[];
   try {
-    const sess = await mongoose.startSession();
-    sess.startTransaction();
-    
-    // Remove all vehicles owned by this user
-    await Vehicle.deleteMany({ owner: userId }).session(sess);
-    
-    // Remove all charging tickets associated with this user
-    await ChargingTicket.deleteMany({ user: userId }).session(sess);
-    
-    // Remove the user account
-    await user.deleteOne({ session: sess });
-    
-    await sess.commitTransaction();
+    endedTickets = await mongoose.connection.transaction(async (session) => {
+      const charging = await ChargingTicket.find({
+        user: userId,
+        chargingStatus: "IN_PROGRESS",
+      }).session(session);
+      await ChargingTicket.deleteMany({ user: userId }).session(session);
+      for (const ticket of charging) {
+        if (ticket.portReserved && ticket.connectorType) {
+          await adjustStationConnectorAvailability(
+            String(ticket.station),
+            ticket.connectorType,
+            1,
+            session
+          );
+        }
+      }
+
+      await Vehicle.deleteMany({ owner: userId }).session(session);
+      await ChargingHistory.deleteMany({ user: userId }).session(session);
+      await Reservation.deleteMany({ user: userId }).session(session);
+      await Trip.deleteMany({ user: userId }).session(session);
+
+      // Reviews and condition reports are about the station, so they stay, under an id
+      // that is nobody's. One id for the whole account: the trust score counts people,
+      // and a station has one review per person.
+      const nobody = new mongoose.Types.ObjectId();
+      const options = { session, timestamps: false };
+      await StationReview.updateMany(
+        { user: userId },
+        { $set: { user: nobody } },
+        options
+      );
+      await StationCheckIn.updateMany(
+        { user: userId },
+        { $set: { user: nobody }, $unset: { reportedFrom: 1 } },
+        options
+      );
+
+      await User.deleteOne({ _id: userId }).session(session);
+
+      return charging.map((ticket) => ticket.id);
+    });
   } catch (err) {
     return next(new HttpError("Deleting user failed, please try again.", 500));
   }
 
-  // Clean up profile image from file system if exists
-  if (imagePath) {
-    try {
-      await deletePublicImageFile(imagePath);
-    } catch (err) {
-      return next(
-        new HttpError(
-          "User deleted, but removing the profile image failed.",
-          500
-        )
-      );
-    }
+  endedTickets.forEach(clearChargingProgressTimer);
+
+  if (user.image) {
+    await deletePublicImageFile(user.image);
   }
 
   res.status(200).json({ message: "User deleted successfully!" });
 };
 
+/** Which stations probably have something wrong in their data, the worst first. */
+const getStationIssues = async (
+  _req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    res.status(200).json(await findStationIssues());
+  } catch (err) {
+    return next(
+      new HttpError("Checking the stations failed, please try again.", 500),
+    );
+  }
+};
+
 export {
+  getStationIssues,
   getUsers,
   createUser,
   updateUser,

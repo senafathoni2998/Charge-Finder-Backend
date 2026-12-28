@@ -5,6 +5,7 @@ export {
 } from "./station/station-admin";
 export {
   requestChargingTicket,
+  getTicketQuote,
   getActiveTicketForStation,
   startCharging,
   updateChargingProgress,
@@ -23,3 +24,7 @@ export {
   deleteMyStationReview,
   adminDeleteStationReview,
 } from "./station/station-reviews";
+export {
+  createStationCheckIn,
+  listStationCheckIns,
+} from "./station/station-check-ins";

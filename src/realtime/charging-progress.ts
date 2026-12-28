@@ -1,6 +1,7 @@
 import type { IncomingMessage, Server as HttpServer } from "http";
-import type { RequestHandler } from "express";
-import { WebSocketServer, WebSocket } from "ws";
+import type { Request, RequestHandler, Response } from "express";
+import type { SessionData } from "express-session";
+import { WebSocketServer, WebSocket, type ServerOptions } from "ws";
 
 import ChargingTicket from "../models/charging-ticket";
 import {
@@ -12,14 +13,33 @@ import {
   resolveChargingDurationMsFromSnapshot,
   updateVehicleBatteryPercentage,
 } from "../services/charging-ticket-service";
-import { recordChargingHistory } from "../services/charging-history-service";
+import { checkAccount } from "../services/account-session";
+import { isAllowedOrigin } from "../utils/origins";
+import { logger } from "../logger";
 
 type SubscriberKey = string;
 
 const subscribers = new Map<SubscriberKey, Set<WebSocket>>();
-const chargingTimers = new Map<string, NodeJS.Timeout>();
+
+// `null` means the slot is CLAIMED but the interval does not exist yet: the claim
+// is taken synchronously in ensureChargingProgressTimer, while the interval can
+// only be created after an await. Presence of the key — not its value — is what
+// makes the dedupe guard correct across that gap.
+const chargingTimers = new Map<string, NodeJS.Timeout | null>();
 
 const CHARGING_PROGRESS_TICK_MS = 5000;
+
+// How often every open socket is asked whether it is still there, and still allowed.
+export const SOCKET_CHECK_MS = 30_000;
+
+const SOCKET_OPTIONS = {
+  noServer: true,
+  // The page only listens. Whatever it does send is read and thrown away.
+  maxPayload: 4 * 1024,
+  // How long a phone gets to say goodbye back. The default is 30 seconds, longer than a
+  // server that is stopping has. (Newer than the types.)
+  closeTimeout: 1000,
+} as ServerOptions;
 
 const addChargingProgressSubscriber = (key: SubscriberKey, ws: WebSocket) => {
   const existing = subscribers.get(key);
@@ -42,6 +62,17 @@ const removeChargingProgressSubscriber = (key: SubscriberKey, ws: WebSocket) => 
     subscribers.delete(key);
   }
 };
+
+// Live counts for the metrics endpoint. Both of these Maps are the process-local
+// state that Phase 5 has to move into Redis, so watching them grow is also how
+// you know when that work has become urgent.
+export const countChargingProgressSubscribers = () => {
+  let total = 0;
+  for (const set of subscribers.values()) total += set.size;
+  return total;
+};
+
+export const countChargingProgressTimers = () => chargingTimers.size;
 
 export const buildChargingProgressKey = (userId: string, stationId: string) => {
   return `${userId}:${stationId}`;
@@ -163,12 +194,16 @@ const updateTicketProgressSnapshot = <T extends Record<string, unknown>>(
 };
 
 export const clearChargingProgressTimer = (ticketId: string) => {
-  const intervalId = chargingTimers.get(ticketId);
-  if (!intervalId) {
+  // Keyed on presence, not truthiness: a claimed-but-not-yet-created slot holds
+  // null, and deleting it is what tells the pending starter to stand down.
+  if (!chargingTimers.has(ticketId)) {
     return;
   }
 
-  clearInterval(intervalId);
+  const intervalId = chargingTimers.get(ticketId);
+  if (intervalId) {
+    clearInterval(intervalId);
+  }
   chargingTimers.delete(ticketId);
 };
 
@@ -192,7 +227,15 @@ export const ensureChargingProgressTimer = (ticket: any) => {
     return;
   }
 
-  void (async () => {
+  // Claim the slot NOW, synchronously, before the first await below. Checking
+  // `has` and writing the map on opposite sides of an await let two concurrent
+  // callers both pass the guard and both create an interval — and since the
+  // second `set` overwrote the first id, the first interval became unreachable
+  // and could never be cleared, writing to Mongo every 5s for the life of the
+  // process. Four call sites hit this on the happy path.
+  chargingTimers.set(ticketId, null);
+
+  (async () => {
     const startedAt = new Date(ticket.startedAt);
     const initialSnapshot = await buildChargingTicketPayload(ticket, {
       userId,
@@ -200,6 +243,17 @@ export const ensureChargingProgressTimer = (ticket: any) => {
     });
 
     if (!initialSnapshot) {
+      // Release the claim, or this ticket could never get a timer again.
+      if (chargingTimers.get(ticketId) === null) {
+        chargingTimers.delete(ticketId);
+      }
+      return;
+    }
+
+    // The session may have been completed or cancelled while we awaited, which
+    // deletes the claim. Creating the interval now would resurrect a finished
+    // session's timer.
+    if (!chargingTimers.has(ticketId)) {
       return;
     }
 
@@ -208,6 +262,19 @@ export const ensureChargingProgressTimer = (ticket: any) => {
       resolveChargingDurationMsFromSnapshot(ticketSnapshot);
 
     const key = buildChargingProgressKey(userId, stationId);
+
+    // Captured so a tick can always stop ITSELF, even if the map entry has since
+    // been deleted by someone else. Routing self-cancellation through the map
+    // (as clearChargingProgressTimer does) is how a timer ends up unable to stop.
+    let intervalId: NodeJS.Timeout | null = null;
+    const stopSelf = () => {
+      if (intervalId) {
+        clearInterval(intervalId);
+      }
+      if (chargingTimers.get(ticketId) === intervalId) {
+        chargingTimers.delete(ticketId);
+      }
+    };
 
     const tick = async () => {
       const progressPercent = calculateChargingProgressPercent(
@@ -236,25 +303,21 @@ export const ensureChargingProgressTimer = (ticket: any) => {
           // ticket) so a threshold crossed in the same tick as completion — common
           // for high thresholds / short charges — isn't silently dropped.
           await broadcastTargetReachedIfCrossed(ticketId, key, completedTicket);
-          await finalizeChargingTicket(ticketId, userId);
-          if (vehicleId && typeof completedBatteryPercentage === "number") {
-            void updateVehicleBatteryPercentage(
-              vehicleId,
-              completedBatteryPercentage
-            ).catch(() => {});
-          }
-          void recordChargingHistory({
-            userId,
+          const ended = await finalizeChargingTicket(ticketId, userId, {
             ticketSnapshot: completedTicket,
             outcome: "COMPLETED",
             endedAt: completedAt,
-          }).catch(() => {});
-          broadcastChargingProgress(key, {
-            type: "completed",
-            ticket: null,
-            completedTicket,
+            vehicleBatteryPercent: completedBatteryPercentage,
           });
-          clearChargingProgressTimer(ticketId);
+          // Whoever ended it before this has already said so.
+          if (ended) {
+            broadcastChargingProgress(key, {
+              type: "completed",
+              ticket: null,
+              completedTicket,
+            });
+          }
+          stopSelf();
           return;
         } catch (err) {
           return;
@@ -283,7 +346,7 @@ export const ensureChargingProgressTimer = (ticket: any) => {
         );
 
         if (result.matchedCount === 0) {
-          clearChargingProgressTimer(ticketId);
+          stopSelf();
           return;
         }
       } catch (err) {
@@ -312,11 +375,24 @@ export const ensureChargingProgressTimer = (ticket: any) => {
       await broadcastTargetReachedIfCrossed(ticketId, key, ticketSnapshot);
     };
 
-    const intervalId = setInterval(tick, CHARGING_PROGRESS_TICK_MS);
+    intervalId = setInterval(tick, CHARGING_PROGRESS_TICK_MS);
     chargingTimers.set(ticketId, intervalId);
     void tick();
-  })();
+  })().catch((err) => {
+    // Nobody waits for this, so an error that got any further would end the whole
+    // process. Without its claim the ticket gets a new try from the sweep in app.ts.
+    if (chargingTimers.get(ticketId) === null) {
+      chargingTimers.delete(ticketId);
+    }
+    logger.warn({ err, ticketId }, "Failed to start charging progress");
+  });
 };
+
+const HANDSHAKE_REFUSALS = {
+  401: "401 Unauthorized",
+  403: "403 Forbidden",
+  503: "503 Service Unavailable",
+} as const;
 
 const parseStationId = (request: IncomingMessage) => {
   const url = request.url ?? "";
@@ -329,47 +405,154 @@ const parseSessionUser = (request: IncomingMessage) => {
     .session?.user;
 };
 
+// Lets graceful shutdown reach the open sockets. Without this the deploy simply
+// severs them, and the client cannot tell a restart from a network fault.
+let activeWss: WebSocketServer | null = null;
+
+export const closeChargingProgressSockets = (code: number) => {
+  for (const set of subscribers.values()) {
+    for (const ws of set) {
+      try {
+        ws.close(code, "Server restarting");
+      } catch {
+        // Already gone — nothing to do.
+      }
+    }
+  }
+  subscribers.clear();
+  for (const ticketId of [...chargingTimers.keys()]) {
+    clearChargingProgressTimer(ticketId);
+  }
+  activeWss?.close();
+  activeWss = null;
+};
+
+// The session middleware wants a response to put its cookie on. A handshake has none.
+const noResponse = () =>
+  ({
+    getHeader: () => undefined,
+    setHeader: () => {},
+    end: () => {},
+  }) as unknown as Response;
+
 export const initChargingProgressWebSocketServer = (
   server: HttpServer,
   sessionMiddleware: RequestHandler
 ) => {
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer(SOCKET_OPTIONS);
+  activeWss = wss;
+
+  /** Asks who sent this handshake, as things are now. */
+  const checkAgain = async ({ url, headers }: IncomingMessage) => {
+    // The handshake itself still has the session of back then, so this is a new request
+    // with the same cookie.
+    const request = { url, headers } as Request;
+    await new Promise<void>((resolve, reject) => {
+      sessionMiddleware(request, noResponse(), (err?: unknown) =>
+        err ? reject(err) : resolve()
+      );
+    });
+    return checkAccount(request.session);
+  };
+
+  /**
+   * A phone that loses its signal says nothing, and neither does a password change, so
+   * both have to be asked for as long as the socket is open.
+   */
+  const keepChecking = (ws: WebSocket, request: IncomingMessage) => {
+    let answered = true;
+    ws.on("pong", () => {
+      answered = true;
+    });
+
+    const check = async () => {
+      if (!answered) {
+        ws.terminate();
+        return;
+      }
+      answered = false;
+      ws.ping();
+
+      const account = await checkAgain(request);
+      // Not knowing is no reason to hang up.
+      if (!account.ok && account.status !== 503) {
+        ws.close(1008, account.message);
+      }
+    };
+
+    const timer = setInterval(() => {
+      check().catch((err) => {
+        logger.warn({ err }, "Failed to check an open socket");
+      });
+    }, SOCKET_CHECK_MS);
+    timer.unref();
+    ws.on("close", () => clearInterval(timer));
+  };
 
   server.on("upgrade", (request, socket, head) => {
+    // Node takes its own error handler off the socket for an upgrade, and ws only
+    // adds one in handleUpgrade. In between, a phone that loses its signal is an
+    // 'error' event that nobody listens to, and that ends the whole process.
+    const dropSocket = () => {
+      socket.destroy();
+    };
+    socket.on("error", dropSocket);
+
+    const refuse = (status: string) => {
+      socket.write(`HTTP/1.1 ${status}\r\n\r\n`);
+      socket.destroy();
+    };
+
     if (!request.url?.startsWith("/ws/charging-progress")) {
       socket.destroy();
       return;
     }
 
-    const fakeRes = {
-      getHeader: () => undefined,
-      setHeader: () => {},
-      end: () => {},
-    } as any;
+    // This handler is attached to the raw http.Server, so NONE of the Express
+    // stack runs for it — not the CORS allowlist in app.ts, not the rate limiter.
+    // Browsers do not apply CORS to a WebSocket handshake either: a cross-origin
+    // `new WebSocket(...)` is sent with cookies and its frames are delivered to
+    // the calling page. Without this check any site could open an authenticated
+    // socket in a logged-in victim's browser and read their live location and
+    // vehicle telemetry — and drive the completion path below (CWE-1385).
+    //
+    // Checked before the session middleware so an unauthorized origin never costs
+    // a session-store round-trip.
+    if (!isAllowedOrigin(request.headers.origin)) {
+      refuse("403 Forbidden");
+      return;
+    }
 
-    sessionMiddleware(request as any, fakeRes, (err) => {
-      if (err) {
-        socket.write("HTTP/1.1 500 Internal Server Error\r\n\r\n");
-        socket.destroy();
+    const openSocket = async () => {
+      // authMiddleware never sees a handshake, so the account is checked here.
+      const check = await checkAccount(
+        (request as IncomingMessage & { session?: Partial<SessionData> }).session,
+      );
+      if (!check.ok) {
+        refuse(HANDSHAKE_REFUSALS[check.status]);
+        return;
+      }
+      if (!parseStationId(request)) {
+        refuse(HANDSHAKE_REFUSALS[401]);
         return;
       }
 
-      const user = parseSessionUser(request);
-      const stationId = parseStationId(request);
-
-      if (!user?.id || !stationId) {
-        socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
-        socket.destroy();
-        return;
-      }
-
+      socket.removeListener("error", dropSocket);
       wss.handleUpgrade(request, socket, head, (ws: WebSocket) => {
         wss.emit("connection", ws, request);
       });
+    };
+
+    sessionMiddleware(request as any, noResponse(), (err) => {
+      if (err) {
+        refuse("500 Internal Server Error");
+        return;
+      }
+      openSocket().catch(dropSocket);
     });
   });
 
-  wss.on("connection", async (ws: WebSocket, request: IncomingMessage) => {
+  const welcome = async (ws: WebSocket, request: IncomingMessage) => {
     const user = parseSessionUser(request);
     const stationId = parseStationId(request);
 
@@ -389,16 +572,11 @@ export const initChargingProgressWebSocketServer = (
       removeChargingProgressSubscriber(key, ws);
     });
 
-    let activeTicket = null;
-    try {
-      activeTicket = await ChargingTicket.findOne({
-        station: stationId,
-        user: user.id,
-        status: { $in: ["REQUESTED", "PAID"] },
-      }).sort({ createdAt: -1 });
-    } catch (err) {
-      // If the initial fetch fails, still keep the socket open for updates.
-    }
+    let activeTicket = await ChargingTicket.findOne({
+      station: stationId,
+      user: user.id,
+      status: { $in: ["REQUESTED", "PAID"] },
+    }).sort({ createdAt: -1 });
 
     if (
       activeTicket?.chargingStatus === "IN_PROGRESS" &&
@@ -427,10 +605,6 @@ export const initChargingProgressWebSocketServer = (
           },
           100
         );
-        const ticketVehicleId =
-          activeTicket.vehicle?.toString?.() ??
-          activeTicket.vehicle?.id ??
-          activeTicket.vehicle;
         const completedBatteryPercentage = (
           completedTicket as { batteryPercentage?: number }
         ).batteryPercentage;
@@ -443,25 +617,20 @@ export const initChargingProgressWebSocketServer = (
             key,
             completedTicket as Record<string, unknown>
           );
-          await finalizeChargingTicket(activeTicket.id, user.id);
-          if (ticketVehicleId && typeof completedBatteryPercentage === "number") {
-            void updateVehicleBatteryPercentage(
-              ticketVehicleId,
-              completedBatteryPercentage
-            ).catch(() => {});
-          }
-          void recordChargingHistory({
-            userId: user.id,
+          const ended = await finalizeChargingTicket(activeTicket.id, user.id, {
             ticketSnapshot: completedTicket,
             outcome: "COMPLETED",
             endedAt: completedAt,
-          }).catch(() => {});
-          activeTicket = null;
-          broadcastChargingProgress(key, {
-            type: "completed",
-            ticket: null,
-            completedTicket,
+            vehicleBatteryPercent: completedBatteryPercentage,
           });
+          activeTicket = null;
+          if (ended) {
+            broadcastChargingProgress(key, {
+              type: "completed",
+              ticket: null,
+              completedTicket,
+            });
+          }
         } catch (err) {
           // If completion fails, fall back to returning the ticket.
         }
@@ -486,5 +655,17 @@ export const initChargingProgressWebSocketServer = (
         })
       );
     }
+  };
+
+  wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
+    keepChecking(ws, request);
+    welcome(ws, request).catch((err) => {
+      // Nobody waits for this either. The socket stays open for later progress, but it
+      // is told nothing now: "no ticket" would be a guess.
+      logger.warn(
+        { err, stationId: parseStationId(request) },
+        "Failed to send the current ticket to a new socket"
+      );
+    });
   });
 };

@@ -1,7 +1,8 @@
 import { Schema, model } from "mongoose";
 
 export type Availability = "AVAILABLE" | "BUSY" | "OFFLINE";
-export type ConnectorType = "CCS2" | "Type2" | "CHAdeMO";
+export const CONNECTOR_TYPES = ["CCS2", "Type2", "CHAdeMO"] as const;
+export type ConnectorType = (typeof CONNECTOR_TYPES)[number];
 
 export type Connector = {
   type: ConnectorType;
@@ -20,6 +21,8 @@ export type StationPricing = {
   perKwh: number;
   fastPerKwh?: number;
   ultraFastPerKwh?: number;
+  fastServiceFee?: number;
+  ultraFastServiceFee?: number;
   perMinute?: number;
   parkingFee?: string;
 };
@@ -33,6 +36,8 @@ export type Station = {
   connectors: Connector[];
   status: Availability;
   lastUpdatedISO: string;
+  /** When an admin last put it back online. */
+  reopenedAt?: Date;
   photos: StationPhoto[];
   // Public path of the station's uploaded feature (hero) image, e.g.
   // "uploads/images/2026/07/<uuid>.png". Optional — falls back to the gradient
@@ -48,6 +53,11 @@ export type Station = {
   // present on reads.
   ratingAverage?: number;
   ratingCount?: number;
+  trustScore?: number | null;
+  trustSampleCount?: number;
+  trustUpdatedAt?: Date;
+  /** More people could not charge there in the last week than could. */
+  reportedBroken?: boolean;
   location?: { type: "Point"; coordinates: [number, number] };
 };
 
@@ -55,7 +65,7 @@ const connectorSchema = new Schema(
   {
     type: {
       type: String,
-      enum: ["CCS2", "Type2", "CHAdeMO"],
+      enum: CONNECTOR_TYPES,
       required: true,
     },
     powerKW: { type: Number, required: true },
@@ -79,6 +89,9 @@ const stationPricingSchema = new Schema(
     perKwh: { type: Number, required: true },
     fastPerKwh: { type: Number, min: 0 },
     ultraFastPerKwh: { type: Number, min: 0 },
+    // Asked once per session, on top of the price per kWh.
+    fastServiceFee: { type: Number, min: 0 },
+    ultraFastServiceFee: { type: Number, min: 0 },
     perMinute: { type: Number },
     parkingFee: { type: String },
   },
@@ -103,6 +116,7 @@ const stationSchema = new Schema({
   connectors: { type: [connectorSchema], required: true },
   status: { type: String, enum: ["AVAILABLE", "BUSY", "OFFLINE"], required: true },
   lastUpdatedISO: { type: String, required: true },
+  reopenedAt: { type: Date },
   photos: { type: [stationPhotoSchema], default: [], required: true },
   // Uploaded feature-image public path (see the Station type). Nullable so the
   // update controller can clear it; absent on stations that never set one.
@@ -114,9 +128,27 @@ const stationSchema = new Schema({
   // rounded to one decimal; both default to 0 for stations with no reviews yet.
   ratingAverage: { type: Number, default: 0, min: 0, max: 5 },
   ratingCount: { type: Number, default: 0, min: 0 },
+  // Denormalized check-in aggregate (see services/station-trust.ts and
+  // recomputeStationTrust). trustScore is deliberately NULLABLE rather than
+  // defaulting to 0: "no evidence" and "everyone says it's broken" are opposite
+  // facts, and a default would make them indistinguishable to every consumer.
+  trustScore: { type: Number, default: null, min: 0, max: 100 },
+  trustSampleCount: { type: Number, default: 0, min: 0 },
+  trustUpdatedAt: { type: Date },
+  // Worked out together with the score, which takes four people before it says anything.
+  reportedBroken: { type: Boolean, default: false },
+  // Raised with every reservation, so that two at the same time cannot both miss the
+  // other one (see controllers/reservation-controllers.ts). Nobody reads it.
+  reservationSeq: { type: Number, select: false },
   // GeoJSON point for 2dsphere geo-queries ($geoNear). Kept in sync with lat/lng.
   location: { type: pointSchema, index: "2dsphere", default: undefined },
 });
+
+// The seed pipeline dedupes on (name, address) in application code, which is a
+// read-then-write: two instances booting together both see an empty collection and
+// both insert the full catalogue. This makes the database the arbiter instead, so
+// the loser of that race gets E11000 rather than a duplicated station list.
+stationSchema.index({ name: 1, address: 1 }, { unique: true });
 
 // The GeoJSON `location` is populated wherever stations are written:
 //   - admin create/update controllers (station-admin.ts) via toGeoPoint(lat, lng)

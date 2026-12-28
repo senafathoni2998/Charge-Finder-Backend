@@ -115,14 +115,32 @@ const calculateChargingBatteryPercentage = (
   return clampBatteryPercent(Math.min(effectiveTarget, estimatedPercent));
 };
 
+/** The energy that has gone in, to a tenth of a kWh. */
+const resolveDeliveredKwh = (
+  snapshot: Record<string, unknown>,
+  progressPercent: number
+) => {
+  const kwh =
+    resolveTicketKwh(snapshot.deliverableKwh) ??
+    resolveTicketKwh(snapshot.ticketKwh);
+
+  return kwh === null
+    ? null
+    : Math.round((kwh * clampBatteryPercent(progressPercent)) / 10) / 10;
+};
+
+/** Adds what the car has at this progress: how full it is, and the energy it was given. */
 const appendChargingBatteryPercentage = <T extends Record<string, unknown>>(
-  snapshot: T,
+  ticket: T,
   progressPercent: number | null | undefined,
   vehicleInfo?: Record<string, unknown> | null
-): T & { batteryPercentage?: number } => {
+): T & { batteryPercentage?: number; deliveredKwh?: number } => {
   if (typeof progressPercent !== "number" || !Number.isFinite(progressPercent)) {
-    return snapshot;
+    return ticket;
   }
+
+  const deliveredKwh = resolveDeliveredKwh(ticket, progressPercent);
+  const snapshot = deliveredKwh === null ? ticket : { ...ticket, deliveredKwh };
 
   const startingBatteryPercent = resolveStartingBatteryPercent(
     snapshot,

@@ -1,33 +1,32 @@
 import express from "express";
 import { check } from "express-validator";
+import { connectorTypeField, idField, numberField } from "./validators";
 
 const router = express.Router();
 
 const vehicleControllers = require("../controllers/vehicle-controllers");
 
+// A new car needs a name, plugs and a power. A change needs only what it changes.
+const carFields = (isNew: boolean) => [
+    check("name").isString().trim().notEmpty().optional(!isNew),
+    check("connector_type").isArray({ min: 1 }).optional(!isNew),
+    connectorTypeField("connector_type.*"),
+    numberField("min_power", 0, 1000).optional(!isNew),
+    numberField("batteryCapacity", 0, 1000).optional(),
+];
+
 router.post(
     "/add-vehicle",
-    [
-        check("userId").optional().not().isEmpty(),
-        check("name").optional().not().isEmpty(),
-        check("connector_type").optional().isArray({ min: 1 }),
-        check("connector_type.*").optional().isString().not().isEmpty(),
-        check("min_power").optional().not().isEmpty(),
-        check("batteryCapacity").optional().isFloat({ min: 0 }).toFloat(),
-    ],
+    [check("userId").optional().not().isEmpty(), ...carFields(true)],
     vehicleControllers.addNewVehicle
 );
 
 router.patch(
     "/update-vehicle",
     [
-        check("vehicleId").not().isEmpty(),
+        idField("vehicleId"),
         check("userId").optional().not().isEmpty(),
-        check("name").optional().not().isEmpty(),
-        check("connector_type").optional().isArray({ min: 1 }),
-        check("connector_type.*").optional().isString().not().isEmpty(),
-        check("min_power").optional().not().isEmpty(),
-        check("batteryCapacity").optional().isFloat({ min: 0 }).toFloat(),
+        ...carFields(false),
     ],
     vehicleControllers.updateVehicle
 );
@@ -35,7 +34,7 @@ router.patch(
 router.patch(
     "/set-active-vehicle",
     [
-        check("vehicleId").not().isEmpty(),
+        idField("vehicleId"),
         check("userId").optional().not().isEmpty(),
         check("active").optional().isBoolean().toBoolean(),
     ],
@@ -44,13 +43,13 @@ router.patch(
 
 router.delete(
     "/delete-vehicle",
-    [check("vehicleId").not().isEmpty(), check("userId").optional().not().isEmpty()],
+    [idField("vehicleId"), check("userId").optional().not().isEmpty()],
     vehicleControllers.deleteVehicle
 );
 
 router.get(
     "/:vehicleId",
-    [check("vehicleId").not().isEmpty()],
+    [idField("vehicleId")],
     vehicleControllers.getVehicleById
 );
 

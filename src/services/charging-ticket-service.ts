@@ -3,6 +3,7 @@ export type { ChargingSpeed } from "./charging-ticket/constants";
 export {
   CHARGING_DURATION_MS,
   CHARGING_PERCENT_INTERVAL_MS,
+  MIN_CHARGING_DURATION_MS,
 } from "./charging-ticket/constants";
 export {
   appendChargingEstimate,

@@ -46,15 +46,35 @@ const envSchema = z.object({
   CORS_ORIGINS: z.string().optional(),
   CORS_ORIGIN: z.string().optional(),
 
+  // How many proxies a request passes before it gets here. Left empty is not 0.
+  TRUST_PROXY_HOPS: z
+    .preprocess((value) => value || undefined, z.coerce.number().int().min(0))
+    .catch(1),
+
   // Rate limiting
   RATE_LIMIT_WINDOW_MS: positiveInt(60_000),
   RATE_LIMIT_MAX: positiveInt(60),
   SIGNUP_RATE_LIMIT_WINDOW_MS: positiveInt(3_600_000),
   SIGNUP_RATE_LIMIT_MAX: positiveInt(5),
 
+  // Place search
+  NOMINATIM_URL: z.string().optional(),
+  NOMINATIM_USER_AGENT: z.string().optional(),
+
+  // Email with a link for a new password
+  APP_URL: z.preprocess(
+    (value) => value || undefined,
+    z.url({ protocol: /^https?$/ }).optional(),
+  ),
+  EMAIL_API_KEY: z.string().optional(),
+  EMAIL_FROM: z.string().optional(),
+  EMAIL_API_URL: z.string().optional(),
+
   // Feature flags / misc
   DISABLE_SIGNUP: z.string().optional(),
   ENABLE_DEMO_DATA: z.string().optional(),
+  RUN_MIGRATIONS: z.string().optional(),
+  METRICS_TOKEN: z.string().optional(),
   BATTERY_CAPACITY_DEFAULT: z.string().optional(),
 });
 
@@ -91,6 +111,8 @@ export const config = {
     password: env.REDIS_PASSWORD,
   },
 
+  trustProxyHops: env.TRUST_PROXY_HOPS,
+
   // Origins from env (the app also allows localhost dev origins, added in app.ts).
   corsOrigins: [...(env.CORS_ORIGINS?.split(",") ?? []), env.CORS_ORIGIN ?? ""]
     .map((value) => value.trim())
@@ -103,7 +125,27 @@ export const config = {
     signupMax: env.SIGNUP_RATE_LIMIT_MAX,
   },
 
+  nominatim: {
+    url: env.NOMINATIM_URL || "https://nominatim.openstreetmap.org",
+    userAgent: env.NOMINATIM_USER_AGENT || "ev-station-map",
+  },
+
+  // Where people open the app, for the links in an email.
+  appUrl: env.APP_URL,
+  email: {
+    url: env.EMAIL_API_URL || "https://api.resend.com/emails",
+    key: env.EMAIL_API_KEY,
+    from: env.EMAIL_FROM,
+  },
+
   disableSignup: asBool(env.DISABLE_SIGNUP),
+  // Seeding is a migration, not a boot step. It ran on every start, on every
+  // replica, blocking listen — and outside development there is nothing to seed
+  // after the first run. Defaults on in dev, off in production.
+  metricsToken: env.METRICS_TOKEN,
+  runMigrations: env.RUN_MIGRATIONS
+    ? asBool(env.RUN_MIGRATIONS)
+    : env.NODE_ENV !== "production",
   enableDemoData: asBool(env.ENABLE_DEMO_DATA),
   batteryCapacityDefault: env.BATTERY_CAPACITY_DEFAULT,
 };

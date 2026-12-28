@@ -8,7 +8,11 @@ on:
       # - "prod-v*"
 
 jobs:
+  test:
+    uses: ./.github/workflows/unit-tests.yml
+
   build-and-push:
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

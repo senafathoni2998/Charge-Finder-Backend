@@ -1,8 +1,19 @@
 import type { Request, Response, NextFunction } from "express";
 import HttpError from "../models/http-error";
 
+import { forgetWrongPasswords } from "../middleware/loginRateLimit";
 import User from "../models/user";
+import { logger } from "../logger";
+import { checkAccount, startSession } from "../services/account-session";
+import {
+  canSendResetLinks,
+  findByResetToken,
+  sendResetLink,
+} from "../services/password-reset";
+import { isDuplicateKeyError } from "../utils/duplicate-key";
 import { getPublicImagePathFromFile } from "../utils/image-paths";
+import { languageOf } from "../utils/language";
+import { isPassword } from "../utils/password";
 import { config } from "../config";
 
 const jwt = require("jsonwebtoken");
@@ -73,8 +84,15 @@ const signup = async (req: Request, res: Response, next: NextFunction) => {
   try {
     await newUser.save();
   } catch (err) {
-    return next(new HttpError("Signing up failed, please try again 1.", 500));
+    // Somebody took the address since we looked.
+    return next(
+      isDuplicateKeyError(err)
+        ? new HttpError("User exists already, please login instead.", 422)
+        : new HttpError("Signing up failed, please try again 1.", 500),
+    );
   }
+  // The photo belongs to the account now. A request that fails takes its own along.
+  req.file = undefined;
 
   // Generate JWT token for authentication
   let token;
@@ -95,23 +113,15 @@ const signup = async (req: Request, res: Response, next: NextFunction) => {
   const userData = { ...userWithoutPassword, token };
 
   // Create session for the new user
-  req.session.regenerate((err) => {
-    if (err) return res.status(500).json({ message: "Session error" });
+  try {
+    await startSession(req, newUser);
+  } catch (err) {
+    return next(new HttpError("Session error", 500));
+  }
 
-    req.session.user = {
-      id: newUser.id,
-      username: newUser.name,
-      role: newUser.role ?? "user",
-    };
-
-    res
-      .status(201)
-      .json({ message: "User created successfully!", user: userData });
-  });
-
-  //   res
-  //     .status(201)
-  //     .json({ message: "User created successfully!", user: userData });
+  res
+    .status(201)
+    .json({ message: "User created successfully!", user: userData });
 };
 
 /**
@@ -170,7 +180,11 @@ const createAdmin = async (req: Request, res: Response, next: NextFunction) => {
   try {
     await newAdmin.save();
   } catch (err) {
-    return next(new HttpError("Creating admin failed, please try again.", 500));
+    return next(
+      isDuplicateKeyError(err)
+        ? new HttpError("User exists already.", 422)
+        : new HttpError("Creating admin failed, please try again.", 500),
+    );
   }
 
   const { password: _, ...userWithoutPassword } = newAdmin.toObject({
@@ -183,12 +197,37 @@ const createAdmin = async (req: Request, res: Response, next: NextFunction) => {
   });
 };
 
+type Account = NonNullable<Awaited<ReturnType<typeof findByResetToken>>>;
+
+/**
+ * Signs somebody in on this device, and answers with who they are
+ *
+ * @security Regenerates the session; the password is left out of the answer
+ */
+const answerSignedIn = async (
+  req: Request,
+  res: Response,
+  account: Account,
+  message: string,
+) => {
+  const { id, email, name } = account;
+  const token = jwt.sign({ userId: id, email, name }, config.jwtSecret, {
+    expiresIn: "1d",
+  });
+  const { password: _, ...userWithoutPassword } = account.toObject({
+    getters: true,
+  });
+  await startSession(req, account);
+  res.status(200).json({ message, user: { id, ...userWithoutPassword, token } });
+};
+
 /**
  * Authenticates a user and creates a session
  *
  * @purpose Public endpoint for existing users to log into their account
  * @validates Verifies email format and password through express-validator
- * @security Compares provided password with hashed password using bcrypt
+ * @security Compares provided password with hashed password using bcrypt. Answers the same,
+ *   and as fast, whether the password is wrong or there is no such account
  * @authentication Generates JWT token and regenerates session on successful login
  * @body email, password
  * @returns JSON response with user details and JWT token (password excluded)
@@ -216,18 +255,11 @@ const login = async (req: Request, res: Response, next: NextFunction) => {
     return next(error);
   }
 
-  //* If user is not found or password does not match, forward a 401 error
-  if (!identifiedUser) {
-    return next(
-      new HttpError("Invalid credentials, could not log you in.", 401),
-    );
-  }
-
   // Compare the provided password with the hashed password stored in the database
   let isValidPassword = false;
   try {
-    // bcrypt.compare returns true if the password matches, false otherwise
-    isValidPassword = await bcrypt.compare(password, identifiedUser.password);
+    // Without an account as well. Refusing that at once told who has one.
+    isValidPassword = await isPassword(password, identifiedUser?.password);
   } catch (err) {
     // If an error occurs during password comparison, forward a 500 error
     const error = new HttpError(
@@ -237,59 +269,117 @@ const login = async (req: Request, res: Response, next: NextFunction) => {
     return next(error);
   }
 
-  // If password does not match, forward a 401 error (unauthorized)
-  if (!isValidPassword) {
+  // If user is not found or password does not match, forward a 401 error (unauthorized)
+  if (!identifiedUser || !isValidPassword) {
     return next(
       new HttpError("Invalid credentials, could not log you in.", 401),
     );
   }
 
-  // Generate JWT token for authenticated session
-  let token;
-  try {
-    token = jwt.sign(
-      {
-        userId: identifiedUser.id,
-        email: identifiedUser.email,
-        name: identifiedUser.name,
-      },
-      config.jwtSecret,
-      { expiresIn: "1d" },
-    );
-  } catch (err) {
-    const error = new HttpError("Could not log you in, please try again", 500);
-    return next(error);
+  // Only after the password matched: anyone could otherwise look up who is suspended.
+  if (identifiedUser.status === "suspended") {
+    return next(new HttpError("This account is suspended.", 403));
   }
 
-  //* Exclude password from the user object before sending the response
-  const { password: _, ...userWithoutPassword } = identifiedUser.toObject({
-    getters: true,
+  try {
+    await answerSignedIn(req, res, identifiedUser, "Logged in successfully!");
+  } catch (err) {
+    return next(new HttpError("Session error", 500));
+  }
+};
+
+/**
+ * Sends a link for a new password to whoever reads the email of an account
+ *
+ * @purpose Public endpoint for people who cannot sign in any more
+ * @security Answers the same, and as fast, whether or not there is such an account
+ * @body email, language (optional, "en" or "id")
+ * @returns 202, or 503 on a server that has no service to send email with
+ */
+const forgotPassword = async (req: Request, res: Response, next: NextFunction) => {
+  if (!validationResult(req).isEmpty()) {
+    return next(
+      new HttpError("Invalid inputs passed, please check your data.", 422),
+    );
+  }
+  if (!canSendResetLinks()) {
+    logger.warn(
+      "Somebody forgot their password, but APP_URL, EMAIL_API_KEY and EMAIL_FROM are not all set",
+    );
+    return next(new HttpError("Password reset isn't available yet.", 503));
+  }
+
+  let account;
+  try {
+    account = await User.findOne({ email: req.body.email });
+  } catch (err) {
+    return next(
+      new HttpError("Asking for a new password failed, please try again.", 500),
+    );
+  }
+
+  res.status(202).json({
+    message: "If there is an account with this email address, a link is on its way.",
   });
+  // After the answer. The time that it takes would tell who has an account.
+  if (account) await sendResetLink(account, languageOf(req));
+};
 
-  const userData = { id: identifiedUser.id, ...userWithoutPassword, token };
+/**
+ * Sets a new password for whoever has the link, and signs them in
+ *
+ * @purpose Public endpoint, for the page that the link in the email leads to
+ * @security The link works once. All other sessions of the account end
+ * @authentication Signing in here is not a shortcut: whoever forgot their password has often
+ * used up the wrong ones that they get, and /login then refuses the right one as well
+ * @body token (from the link), password
+ * @returns JSON response with user details and JWT token, like login
+ */
+const resetPassword = async (req: Request, res: Response, next: NextFunction) => {
+  if (!validationResult(req).isEmpty()) {
+    return next(
+      new HttpError("Invalid inputs passed, please check your data.", 422),
+    );
+  }
+  const { token, password } = req.body;
 
-  // Regenerate session for security and store user info
-  req.session.regenerate((err) => {
-    if (err) return res.status(500).json({ message: "Session error" });
+  let account;
+  try {
+    const found = await findByResetToken(token);
+    if (found?.status === "suspended") {
+      return next(new HttpError("This account is suspended.", 403));
+    }
+    account =
+      found &&
+      (await User.findOneAndUpdate(
+        // Not when the link was used by somebody else since we looked.
+        { _id: found._id, password: found.password },
+        {
+          password: await bcrypt.hash(password, 12),
+          passwordChangedAt: new Date(),
+        },
+        { returnDocument: "after" },
+      ));
+  } catch (err) {
+    return next(
+      new HttpError("Password update failed, please try again.", 500),
+    );
+  }
+  if (!account) {
+    return next(
+      new HttpError("This link no longer works. Ask for a new one.", 422),
+    );
+  }
+  await forgetWrongPasswords(account.email, req);
 
-    req.session.user = {
-      id: userData.id,
-      username: userData.name,
-      role: identifiedUser.role ?? "user",
-    };
-
-    req.session.save((err) => {
-      if (err) return next(new HttpError("Session save error", 500));
-
-      return res.status(200).json({
-        message: "Logged in successfully!",
-        user: userData,
-      });
-    });
-  });
-
-  //* Respond with success message and user data (without password)
-  // res.status(200).json({ message: "Logged in successfully!", user: userData });
+  try {
+    await answerSignedIn(req, res, account, "Password updated successfully!");
+  } catch (err) {
+    // The link is used up. "Try again" would lead nowhere.
+    return next(
+      new HttpError("Your password was changed. Sign in with the new one.", 500),
+    );
+  }
 };
 
 /**
@@ -301,6 +391,11 @@ const login = async (req: Request, res: Response, next: NextFunction) => {
  * @note Client should also delete JWT token from local storage
  */
 const logout = async (req: Request, res: Response, next: NextFunction) => {
+  // Redis is away, so the session is still there and would work again afterwards.
+  if (!req.session) {
+    return res.status(503).json({ message: "Logout failed" });
+  }
+
   // Destroy session and clear cookie
   req.session.destroy((err) => {
     if (err) return res.status(500).json({ message: "Logout failed" });
@@ -314,28 +409,36 @@ const logout = async (req: Request, res: Response, next: NextFunction) => {
  * Retrieves current session information
  *
  * @purpose Endpoint to check if user is logged in and get session details
- * @returns JSON response with session ID, user info, and login status
- * @note Used by frontend to restore authentication state on page reload
+ * @returns JSON response with user info and login status, and why not when the account
+ * is suspended
+ * @note The frontend asks this when it opens, and when another request is refused
  */
-const getSession = (req: Request, res: Response) => {
-  const sessionUser = req.session?.user ?? null;
+const getSession = async (req: Request, res: Response) => {
+  const check = await checkAccount(req.session);
+
+  // Not knowing is not the same as being signed out.
+  if (!check.ok && check.status === 503) {
+    return res.status(503).json({ message: check.message });
+  }
+
+  if (check.ok) {
+    return res.status(200).json({ user: check.user, isLoggedIn: true });
+  }
+
   res.status(200).json({
-    sessionId: req.sessionID,
-    user: sessionUser,
-    isLoggedIn: Boolean(sessionUser),
+    user: null,
+    isLoggedIn: false,
+    // Signing in again does not help somebody who is suspended.
+    ...(check.status === 403 ? { message: check.message } : {}),
   });
 };
 
-/**
- * Helper function to extract user from session
- *
- * @purpose Utility to get session user data from request object
- * @param req Express request object with session
- * @returns User object from session or null if not logged in
- * @note Internal helper function (not exported as route handler)
- */
-const getSessionUser = (req: Request) => {
-  return req.session?.user || null;
+export {
+  signup,
+  login,
+  logout,
+  createAdmin,
+  forgotPassword,
+  getSession,
+  resetPassword,
 };
-
-export { signup, login, logout, createAdmin, getSession };

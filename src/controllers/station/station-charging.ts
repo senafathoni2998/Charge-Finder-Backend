@@ -2,6 +2,7 @@
 // module under ./charging for readability; this file preserves the original
 // import surface (controllers barrel, routes, and tests import from here).
 export { requestChargingTicket } from "./charging/request-ticket";
+export { getTicketQuote } from "./charging/quote-ticket";
 export { getActiveTicketForStation } from "./charging/active-ticket";
 export { startCharging } from "./charging/start-charging";
 export { updateChargingProgress } from "./charging/update-progress";

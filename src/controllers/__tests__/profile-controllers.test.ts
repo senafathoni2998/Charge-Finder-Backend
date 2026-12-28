@@ -21,6 +21,7 @@ jest.mock("bcryptjs", () => ({
 }));
 
 jest.mock("../../services/charging-history-service", () => ({
+  fetchChargingHistoryBetween: jest.fn(),
   fetchChargingHistoryForUser: jest.fn(),
 }));
 
@@ -200,6 +201,49 @@ describe("profile-controllers", () => {
         expect(mockUser.save).toHaveBeenCalled();
         expect(res.status).toHaveBeenCalledWith(200);
     });
+
+    describe("other devices", () => {
+        const change = async (regenerate: jest.Mock) => {
+            req.body = { currentPassword: "pw", newPassword: "new" };
+            req.session.regenerate = regenerate;
+            req.session.save = jest.fn((done) => done());
+            const user: any = { id: "u1", name: "Budi", password: "hashed" };
+            const stored: any = {};
+            user.save = jest.fn(async () => {
+                stored.passwordChangedAt = user.passwordChangedAt;
+            });
+            UserMock.findById.mockResolvedValue(user);
+            bcryptCompareMock.mockResolvedValue(true);
+            bcryptHashMock.mockResolvedValue("new_hashed");
+            const res = buildRes();
+            const next = jest.fn();
+            await passwordUpdate(req, res as any, next);
+            return { user, stored, res, next };
+        };
+
+        it("are signed out, and this one stays in under a new session id", async () => {
+            const regenerate = jest.fn((done) => done());
+            const { user, stored, res } = await change(regenerate);
+
+            // What was saved, not what the object holds by now: only the database
+            // signs the other devices out.
+            expect(stored.passwordChangedAt).toBeInstanceOf(Date);
+            expect(req.session.passwordStamp).toBe(stored.passwordChangedAt.getTime());
+            // Saved first: a session for a change that failed would sign this one out.
+            expect(user.save.mock.invocationCallOrder[0]).toBeLessThan(
+                regenerate.mock.invocationCallOrder[0]
+            );
+            expect(res.status).toHaveBeenCalledWith(200);
+        });
+
+        // "Failed, try again" would send them back with a password that is now wrong.
+        it("does not call the change a failure when only the new session failed", async () => {
+            const { res, next } = await change(jest.fn((done) => done(new Error("redis"))));
+
+            expect(res.status).toHaveBeenCalledWith(200);
+            expect(next).not.toHaveBeenCalled();
+        });
+    });
   });
 
   describe("profileUpdate", () => {
@@ -272,6 +316,7 @@ describe("profile-controllers", () => {
 
           const mockHistory = [{ id: 1 }, { id: 2 }];
           fetchHistoryMock.mockResolvedValue(mockHistory);
+          req.query = {};
 
           await getChargingHistory(req, res as any, next);
 

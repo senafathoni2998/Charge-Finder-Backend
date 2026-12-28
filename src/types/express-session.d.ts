@@ -7,5 +7,7 @@ declare module "express-session" {
       username: string;
       role: "admin" | "user";
     };
+    // Which password this session was started with. See services/account-session.
+    passwordStamp?: number;
   }
 }

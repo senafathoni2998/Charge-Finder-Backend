@@ -27,13 +27,14 @@ The frontend authenticates against this API using session cookies and subscribes
 
 **Reservations, trips & vehicles**
 - Connector-port reservations with booking-window rules, capacity/overlap enforcement, and availability lookups.
-- Range-aware trip planner: bounded backtracking route search that inserts charging stops based on battery, buffer, detour, connector, and power constraints (stateless plan or saved trip).
+- Range-aware trip planner: finds the fastest route, driving and charging together, with stops based on battery, buffer, detour, connector, and power constraints (stateless plan or saved trip). Distances are estimates: a straight line times 1.4.
 - Per-user vehicle garage (max 3) with active-vehicle selection and simulated idle battery drain.
-- Charging history as an immutable, denormalized record of every finished session.
+- Charging history as an immutable, denormalized record of every finished session, with what was delivered and what it cost, and the total of a month.
+- Prices per speed, and an optional service fee per session for fast and ultra fast charging. The fee is part of the ticket's price from the moment it is quoted.
 
 **Platform**
 - Zod-validated, fail-fast configuration.
-- Custom Redis-backed per-route rate limiting (fail-open), with a stricter signup limiter.
+- Custom Redis-backed per-route rate limiting (fail-open), with stricter limits on signing up, signing in and changing a password.
 - Fail-closed CORS allowlist, hand-rolled security headers (nosniff, frame-deny, HSTS in prod), and 100 kB JSON body cap.
 - Idempotent startup seeding (admin bootstrap, 14 mock stations, optional demo data).
 
@@ -41,19 +42,19 @@ The frontend authenticates against this API using session cookies and subscribes
 
 | Area | Library / Version |
 |---|---|
-| Runtime | Node.js 20 |
-| Language | TypeScript `^5.9.3` |
-| Web framework | Express `^5.2.1`, body-parser `^2.2.1` |
-| Database | MongoDB via Mongoose `^9.1.1` |
-| Sessions & cache | Redis `^5.10.0`, express-session `^1.18.2`, connect-redis `^7.1.1` |
-| Realtime | ws `^8.19.0` |
+| Runtime | Node.js 24 LTS |
+| Language | TypeScript `^6.0.3` |
+| Web framework | Express `^5.3.0`, body-parser `^2.4.0` |
+| Database | MongoDB via Mongoose `^9.13.1` |
+| Sessions & cache | Redis (client `^6.4.0`), express-session `^1.19.0`, connect-redis `^10.0.0` |
+| Realtime | ws `^8.23.1` |
 | Auth | jsonwebtoken `^9.0.3`, bcryptjs `^3.0.3` |
-| Validation | express-validator `^7.3.1`, zod `^4.4.3` |
-| Uploads | multer `^2.0.2`, uuid `^13.0.0` |
-| Logging | pino `^10.3.1` |
-| Config | dotenv `^17.2.3` |
-| Testing | Jest `^30.2.0`, ts-jest `^29.4.6` |
-| Tooling | ts-node `^10.9.2`, nodemon `^3.1.11` |
+| Validation | express-validator `^7.3.2`, zod `^4.6.7` |
+| Uploads | multer `^2.5.0`, uuid `^14.0.3` |
+| Logging | pino `^10.4.0` |
+| Config | dotenv `^18.0.10` |
+| Testing | Jest `^30.5.2`, ts-jest `^29.4.15` |
+| Tooling | ts-node `^10.9.2`, nodemon `^3.1.14` |
 
 ## Architecture
 
@@ -87,7 +88,7 @@ Authentication is **session-cookie based** (cookie name `sid`), and the WebSocke
 src/
 ├── app.ts                 # Entry point: middleware wiring, route mounting, startup sequence
 ├── config.ts              # Zod-validated, fail-fast configuration loader
-├── routes/                # Express routers (auth, admin, profile, vehicle, station, reservation, trip)
+├── routes/                # Express routers (auth, admin, profile, vehicle, station, reservation, trip, place)
 ├── controllers/           # Request handlers
 │   ├── station/           # Station reads, admin CRUD, reviews …
 │   │   └── charging/      # request / start / progress / complete / cancel
@@ -98,6 +99,8 @@ src/
 │   ├── reservation-service.ts
 │   ├── station-review-service.ts
 │   ├── station-cache.ts
+│   ├── place-search.ts    # Places by name, addresses by place (Nominatim)
+│   ├── password-reset.ts  # Links for a new password, sent with email.ts (Resend)
 │   ├── vehicle-battery-service.ts
 │   └── charging-history-service.ts
 ├── models/                # Mongoose schemas (Station, User, Vehicle, Reservation,
@@ -105,8 +108,9 @@ src/
 ├── realtime/              # WebSocket charging-progress server + timers
 ├── middleware/            # auth, rate limiting, error handling, file upload, async wrapper
 ├── session/               # Redis client + express-session store
-├── startup/               # Idempotent seeding (admin, stations, demo data) + seed data
-├── scripts/               # One-off backfill migrations
+├── startup/               # Idempotent seeding (admin, stations, demo data) + seed data, and the
+│                          #   5-minute sweep that ends stranded sessions and corrects port counts
+├── scripts/               # One-off migrations and clean-ups
 ├── utils/                 # geo helpers, mongo-uri builder, image paths
 └── types/                 # Ambient type augmentation (session shape, etc.)
 ```
@@ -115,7 +119,7 @@ src/
 
 ### Prerequisites
 
-- Node.js 20
+- Node.js 24 LTS (22.12+ also works)
 - A MongoDB instance (or Atlas connection string)
 - A Redis instance (defaults to `redis://localhost:6379`)
 
@@ -159,7 +163,7 @@ node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 
 | Name | Required? | Description | Default |
 |---|---|---|---|
-| `CORS_ORIGINS` | No | Comma-separated allowed origins | — |
+| `CORS_ORIGINS` | In production | Comma-separated addresses the app is served from. A browser on any other site can neither read answers nor make changes. List the API's own address too if the app is served from there | — |
 | `CORS_ORIGIN` | No | Single additional allowed origin (appended) | — |
 
 > `localhost`/`127.0.0.1` on ports `3000` and `5173` are always allowed for local dev.
@@ -170,15 +174,36 @@ node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 |---|---|---|---|
 | `RATE_LIMIT_WINDOW_MS` | No | General rate-limit window (ms) | `60000` |
 | `RATE_LIMIT_MAX` | No | General max requests per window per route | `60` |
-| `SIGNUP_RATE_LIMIT_WINDOW_MS` | No | Signup rate-limit window (ms) | `3600000` |
-| `SIGNUP_RATE_LIMIT_MAX` | No | Signup max requests per window | `5` |
+| `SIGNUP_RATE_LIMIT_WINDOW_MS` | No | Window (ms) for signups, login attempts, password changes and links for a new password | `3600000` |
+| `SIGNUP_RATE_LIMIT_MAX` | No | Max signups per IP address, wrong passwords per account from one address, and password changes per account, per window. From all addresses together an account gets 20 times as many wrong passwords, and so does one IP address for all accounts together. Also the links for a new password per email address; one IP address can ask for 4 times as many | `5` |
+| `TRUST_PROXY_HOPS` | No | How many proxies stand between the visitors and this server. The limits count by the address that follows from it | `1` |
+
+**Place search** (used to plan trips and to add stations)
+
+| Name | Required? | Description | Default |
+|---|---|---|---|
+| `NOMINATIM_USER_AGENT` | In production | Who is asking, for [Nominatim](https://operations.osmfoundation.org/policies/nominatim/): the name of the app and how to reach you | `ev-station-map` |
+| `NOMINATIM_URL` | No | Another server that speaks the same language, such as your own | `https://nominatim.openstreetmap.org` |
+
+> All searches together go out at one a second, and an answer is kept for a day. This is counted per process.
+
+**Forgotten passwords** (an email with a link; without all three, nobody can ask for one)
+
+| Name | Required? | Description | Default |
+|---|---|---|---|
+| `APP_URL` | For this | Address that people open the app at, such as `https://app.example.com`. The link leads there. The server does not start when it has no `https://` or `http://` | — |
+| `EMAIL_API_KEY` | For this | API key of [Resend](https://resend.com/docs/api-reference/emails/send-email), which sends the email. Permission to send is enough | — |
+| `EMAIL_FROM` | For this | Who the email is from, such as `ChargeFinder <hello@example.com>`. The domain has to be verified with Resend first | — |
+| `EMAIL_API_URL` | No | Another server that takes the same requests | `https://api.resend.com/emails` |
+
+> The answer is the same whether or not the email went out. When none arrives, look for `Sending an email failed` in the log, which says why.
 
 **Feature flags & defaults**
 
 | Name | Required? | Description | Default |
 |---|---|---|---|
 | `DISABLE_SIGNUP` | No | `true` disables public signup (returns 503 before persisting) | `false` |
-| `ENABLE_DEMO_DATA` | No | `true` seeds a demo user, vehicles, and history | `false` |
+| `ENABLE_DEMO_DATA` | No | `true` seeds a demo user, vehicles, and history, and puts three demo stations near every visitor who would see an empty map, 300 at most. Not for production: they stay in the database | `false` |
 | `BATTERY_CAPACITY_DEFAULT` | No | Default vehicle battery capacity (kWh) for backfills/defaults | — |
 
 **Admin bootstrap** (read directly from the environment at startup)
@@ -229,26 +254,29 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
-| POST | `/api/auth/login` | public | Verify credentials, regenerate session, return user + JWT |
+| POST | `/api/auth/login` | public | Verify credentials, regenerate session, return user + JWT; 403 if the account is suspended |
 | POST | `/api/auth/signup` | public | Register a `user` (multipart, optional `image`); extra signup rate limit; 503 if signup disabled |
 | POST | `/api/auth/admin/signup` | admin | Create a new **admin** account (no session/token issued) |
 | POST | `/api/auth/logout` | public | Destroy session and clear the `sid` cookie |
-| GET | `/api/auth/session` | public | Return `{ sessionId, user, isLoggedIn }` to restore auth state |
+| POST | `/api/auth/forgot-password` | public | Email a link for a new password to `email`, in `language` (`en` or `id`). 202 whether or not there is such an account; 503 unless email is set up |
+| POST | `/api/auth/reset-password` | public | Set a new `password` with the `token` from that link, and sign in like `/login`. The link works once, for 1 hour, and until the password or the address changes; 422 after that, 403 if the account is suspended. Ends every other session of the account |
+| GET | `/api/auth/session` | public | Return `{ user, isLoggedIn }`, and a `message` when the account is suspended; a changed password ends every other session of the account; 503 if the account cannot be checked |
 
 ### Stations — `/api/stations`
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
-| GET | `/api/stations` | public | List stations; with `lat`+`lng` uses proximity sort + `distanceKm`; adds `isChargingHere` when a session is present |
+| GET | `/api/stations` | public | List stations; with `lat`+`lng` uses proximity sort + `distanceKm`; adds `isChargingHere` when a session is present. `connectorTypes=CCS2,Type2` keeps the nearest ones with one of those plugs |
 | GET | `/api/stations/:stationId` | public | Station detail (cached); session-aware |
 | GET | `/api/stations/:stationId/reviews` | public | Paginated reviews + summary (`limit`, `offset`) |
+| GET | `/api/stations/:stationId/check-ins` | public | What drivers found in the last 7 days: everybody once, without names, places or notes |
 | POST | `/api/stations/add-station` | admin | Create a station |
 | PATCH | `/api/stations/update-station` | admin | Update a station |
-| DELETE | `/api/stations/delete-station` | admin | Delete a station |
-| POST | `/api/stations/request-ticket` | auth | Create a `REQUESTED` charging ticket |
-| POST | `/api/stations/start-charging` | auth | Start charging on a ticket; atomically reserves a port; broadcasts `started` |
+| DELETE | `/api/stations/delete-station` | admin | Delete a station and cancel the reservations there that are not over yet. Refused (409) while somebody is charging at it |
+| POST | `/api/stations/request-ticket` | auth | Create a `REQUESTED` charging ticket with a fixed price. `ticketKwh` is required, and sold by the tenth. `expectedAmountIdr` is the price the caller was shown. Replaces the caller's unused ticket for this station. 409 when that is not the price any more, when the station is offline or has no usable price, while the caller is charging there, or when they hold a paid ticket for it |
+| POST | `/api/stations/start-charging` | auth | Start charging on a ticket; ticket, port and car change in one transaction; broadcasts `started`. One running session per account (409). The connector must be on the car (422). Optional `batteryPercent` (0-100) is the starting level and is saved to the car. A session takes at least 30 seconds |
 | PATCH | `/api/stations/charging-progress` | auth | Recompute progress; auto-finalizes at 100%; broadcasts `progress`/`completed` |
-| POST | `/api/stations/complete-charging` | auth | Finalize as `COMPLETED` (or cancel if `cancel:true`); broadcasts `completed` |
+| POST | `/api/stations/complete-charging` | auth | Finalize as `COMPLETED` once its time is up, 409 before that (or cancel at any time with `cancel:true`); broadcasts `completed` |
 | POST | `/api/stations/cancel-charging` | auth | Cancel the active session; releases port; broadcasts `cancelled` |
 | GET | `/api/stations/:stationId/active-ticket` | auth | Caller's current ticket for the station (or null) |
 | POST | `/api/stations/:stationId/reviews` | auth + eligible | Create/update caller's review (must have a completed session here); 201 create / 200 update |
@@ -271,11 +299,18 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
-| POST | `/api/trips/plan` | auth | Compute a range-aware charging-stop plan (stateless) |
+| POST | `/api/trips/plan` | auth | Compute a range-aware charging-stop plan (stateless). Avoids stations that drivers report as not working, and says so with the stop when there is no other way |
 | POST | `/api/trips/` | auth | Compute and **save** a plan (feasible plans only; 201) |
 | GET | `/api/trips/` | auth | Caller's saved trips, newest first |
 | GET | `/api/trips/:tripId` | owner | A single saved trip |
 | DELETE | `/api/trips/:tripId` | owner | Delete a saved trip |
+
+### Places — `/api/places`
+
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| POST | `/api/places/search` | auth | Places in Indonesia by name (`text`, `language`), at most five |
+| POST | `/api/places/at` | auth | The address of a place (`lat`, `lng`, `language`), or `null` |
 
 ### Vehicles — `/api/vehicles`
 
@@ -293,24 +328,25 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 | Method | Path | Auth | Description |
 |---|---|---|---|
 | GET | `/api/profile/` | auth | Current user's profile (password excluded) |
-| GET | `/api/profile/charging-history` | auth | Caller's charging sessions from the last 3 days |
+| GET | `/api/profile/charging-history` | auth | Caller's charging sessions from the last 3 days. With `from` and `to` (ISO times, at most 32 days, `to` not included): the latest 100 that ended in that time, and `total` of all of them: `sessions`, `deliveredKwh`, `amountIdr`, and `unpriced`, the number of sessions from before prices were kept |
 | PATCH | `/api/profile/update-password` | auth | Change password after verifying the current one |
 | PATCH | `/api/profile/update-profile` | auth | Update name/region/image (multipart) |
 
-### Admin (users) — `/api/admin`
+### Admin — `/api/admin`
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
+| GET | `/api/admin/station-issues` | admin | Stations with something that is probably wrong (reports, prices, ports, place), the worst first; at most 100, with how many there are |
 | GET | `/api/admin/users` | admin | List all users (passwords excluded) |
 | POST | `/api/admin/users` | admin | Create a user with a specified role (201) |
-| PATCH | `/api/admin/users/:userId` | admin | Update a user (multipart; email uniqueness enforced) |
-| DELETE | `/api/admin/users/:userId` | admin | Delete a user and cascade-delete vehicles + tickets |
+| PATCH | `/api/admin/users/:userId` | admin | Update a user (multipart; email uniqueness enforced). Suspending with `status` cancels their reservations that are not over yet |
+| DELETE | `/api/admin/users/:userId` | admin | Delete a user with their vehicles, tickets, charging history, reservations and trips; returns the port of a running session. Reviews and condition reports stay without a name, and the reports without the reporter's position |
 
 ### WebSocket — charging progress
 
 **Endpoint:** `ws(s)://<host>/ws/charging-progress?stationId=<id>`
 
-Authenticated during the HTTP upgrade using the same session middleware; requires a valid session user **and** a `stationId` query param, otherwise the handshake is rejected (`401` / close code `1008`). Each client is subscribed on the key `"<userId>:<stationId>"` and only receives its own ticket's updates for that station. The server does not act on inbound messages.
+Authenticated during the HTTP upgrade using the same session middleware; requires a valid session user **and** a `stationId` query param, otherwise the handshake is rejected (`401`, or `403` for a suspended account, `503` if the account cannot be checked). Each client is subscribed on the key `"<userId>:<stationId>"` and only receives its own ticket's updates for that station. The server does not act on inbound messages.
 
 **Server → client messages** (JSON):
 
@@ -334,12 +370,20 @@ A server-side 5-second timer advances each in-progress ticket, persists progress
 
 ## Testing
 
-Tests run on **Jest** with **ts-jest** (`testEnvironment: node`), executing TypeScript directly. There are **47** test files under `src/**/__tests__/`, spanning services (including `charging-ticket/`), controllers, routes, middleware, models, utils, startup, and realtime.
+Tests run on **Jest** with **ts-jest** (`testEnvironment: node`), executing TypeScript directly. There are **66** test files under `src/**/__tests__/`, spanning services (including `charging-ticket/`), controllers, routes, middleware, models, utils, startup, and realtime.
 
 ```bash
 npm test          # run the full suite
 npm run test:ci   # CI mode (--ci --runInBand, serial)
 ```
+
+These replace the database with mocks. What depends on transactions and unique indexes (buying a ticket, starting and ending a session, deleting a user, the sweep) is tested against a real MongoDB, in `src/__dbtests__/`. It has to be a replica set, because a standalone server has no transactions:
+
+```bash
+TEST_MONGO_URI="mongodb://127.0.0.1:27017/?replicaSet=rs0" npm run test:db
+```
+
+Every test file makes a database of its own with a random name (`cf_test_...`) and drops it afterwards. Do not point it at a server that holds real data.
 
 ## Scripts
 
@@ -351,18 +395,22 @@ npm run test:ci   # CI mode (--ci --runInBand, serial)
 | `typecheck` | `tsc --noEmit` | Type-check only |
 | `test` | `jest` | Run the test suite |
 | `test:ci` | `jest --ci --runInBand` | CI mode, serial execution |
+| `test:db` | `jest --config jest.db.config.js` | Tests against a real MongoDB replica set (needs `TEST_MONGO_URI`) |
 | `backfill:battery-capacity` | `ts-node --files src/scripts/backfill-battery-capacity.ts` | One-off: set default vehicle battery capacity (arg or `BATTERY_CAPACITY_DEFAULT`; accepts a number or `'null'`) |
 | `backfill:station-location` | `ts-node --files src/scripts/backfill-station-location.ts` | One-off: populate GeoJSON `location` on stations and sync the 2dsphere index |
+| `clean:deleted-accounts` | `ts-node --files src/scripts/clean-deleted-accounts.ts` | One-off: delete what earlier versions left behind of deleted accounts. Only counts, unless called with `-- --delete`. Make a backup first |
+
+In the Docker image, which has no TypeScript, the same scripts are `node dist/scripts/<name>.js`.
 
 ## Deployment
 
-The service ships as a multi-stage Docker image (`node:20-alpine`). The runtime stage sets `NODE_ENV=production` (secure cookies, HSTS, strict CORS), installs production dependencies only, runs the compiled output, exposes port `5000`, and defines a `/health` HEALTHCHECK.
+The service ships as a multi-stage Docker image (`node:24-alpine`). The runtime stage sets `NODE_ENV=production` (secure cookies, HSTS, strict CORS), installs production dependencies only, runs the compiled output as the user `node`, exposes port `5000`, and defines a `/health` HEALTHCHECK.
 
 **Build & run the image directly:**
 
 ```bash
 docker build -t charge-finder-backend .
-docker run --env-file .env -p 5000:5000 charge-finder-backend
+docker run --init --env-file .env -p 127.0.0.1:5000:5000 -v charge-finder-uploads:/app/uploads/images charge-finder-backend
 ```
 
 **Local stack with Redis (dev):** `docker-compose.yml` builds the backend from source, loads `.env`, points `REDIS_URL` at the bundled `redis:7-alpine`, and maps `5000:5000`.
@@ -377,12 +425,34 @@ docker compose up --build
 DOCKER_IMAGE=<your-image>:<tag> docker compose -f docker-compose.prod.yml up -d
 ```
 
+Uploaded photos live in the volume `uploads` and sessions in `redis-data`, so both survive a new version. `docker compose down -v` deletes them.
+
+The port only listens on `127.0.0.1`. Something on the same machine has to add HTTPS, because the session cookie is `Secure`, and pass on `X-Forwarded-For` and `X-Forwarded-Proto`. With Caddy this is enough, WebSockets included:
+
+```
+api.example.com {
+  reverse_proxy 127.0.0.1:5000
+}
+```
+
+Set `TRUST_PROXY_HOPS` to the number of proxies in front of the server: `1` here, `2` when a CDN stands in front of Caddy as well. With too few, all visitors share one rate limit; with too many, anybody can pretend to come from another address.
+
+Behind a CDN, Caddy also has to know the CDN's address ranges. Without them it passes on where the CDN called from, not the visitor, and all visitors share one rate limit whatever `TRUST_PROXY_HOPS` says:
+
+```
+{
+  servers {
+    trusted_proxies static <the CDN's address ranges>
+  }
+}
+```
+
 ### CI/CD
 
 GitHub Actions provides two workflows:
 
-- **Unit tests** — on pull requests and pushes to `main`: `npm ci` → `typecheck` → `build` → `test:ci` (Node 20).
-- **Build & Push Docker Image** — on tags matching `v*`: builds and pushes `${DOCKERHUB_USERNAME}/charge-finder-backend` to Docker Hub (tagged with the release tag and `latest`) using Buildx with GitHub Actions layer caching.
+- **Unit tests** — on pull requests and pushes to `main`: `npm ci` → `typecheck` → `build` → `test:ci` → `test:db` against a MongoDB container (Node 24).
+- **Build & Push Docker Image** — on tags matching `v*`: builds and pushes `${DOCKERHUB_USERNAME}/charge-finder-backend` to Docker Hub (tagged with the release tag and `latest`), once the unit tests above have passed, using Buildx with GitHub Actions layer caching.
 
 ## License
 

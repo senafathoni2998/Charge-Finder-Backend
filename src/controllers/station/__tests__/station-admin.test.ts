@@ -1,4 +1,6 @@
-import { addStation, updateStation, deleteStation } from "../station-admin";
+// Changing and deleting a station are tested in __dbtests__/edit-station.test.ts and
+// __dbtests__/delete-station.test.ts.
+import { addStation, deleteStation } from "../station-admin";
 import Station from "../../../models/station";
 import HttpError from "../../../models/http-error";
 import { validationResult } from "express-validator";
@@ -34,7 +36,6 @@ const buildReq = (body: Record<string, unknown>) => ({ body });
 
 const buildStationDoc = () => ({
   save: jest.fn(),
-  deleteOne: jest.fn(),
   toObject: jest.fn(),
   set: jest.fn(),
   name: "Old Name",
@@ -114,92 +115,7 @@ describe("station-admin controllers", () => {
     });
   });
 
-  describe("updateStation", () => {
-    it("updates provided fields and persists the station", async () => {
-      const stationDoc = buildStationDoc();
-      stationDoc.toObject.mockReturnValue({ id: "station-2" });
-      StationMock.findById.mockResolvedValue(stationDoc);
-
-      const req = buildReq({
-        stationId: "station-2",
-        name: "Updated Name",
-        lat: 10,
-        lng: 20,
-        address: "456 Main St",
-        connectors: [
-          { type: "Type2", powerKW: 22, ports: 1, availablePorts: 1 },
-        ],
-        status: "BUSY",
-        lastUpdatedISO: "2024-02-01T00:00:00Z",
-        photos: [{ label: "Front", gradient: "linear-gradient(#fff,#000)" }],
-        pricing: { currency: "USD", perKwh: 0.4 },
-        amenities: ["Cafe"],
-        notes: "Maintenance scheduled",
-      });
-      const res = buildRes();
-      const next = jest.fn();
-
-      await updateStation(req as any, res as any, next);
-
-      expect(StationMock.findById).toHaveBeenCalledWith("station-2");
-      expect(stationDoc.name).toBe("Updated Name");
-      expect(stationDoc.lat).toBe(10);
-      expect(stationDoc.lng).toBe(20);
-      expect(stationDoc.address).toBe("456 Main St");
-      expect(stationDoc.status).toBe("BUSY");
-      expect(stationDoc.lastUpdatedISO).toBe("2024-02-01T00:00:00Z");
-      expect(stationDoc.pricing).toEqual({ currency: "USD", perKwh: 0.4 });
-      expect(stationDoc.amenities).toEqual(["Cafe"]);
-      expect(stationDoc.notes).toBe("Maintenance scheduled");
-      expect(stationDoc.set).toHaveBeenCalledWith("connectors", [
-        { type: "Type2", powerKW: 22, ports: 1, availablePorts: 1 },
-      ]);
-      expect(stationDoc.set).toHaveBeenCalledWith("photos", [
-        { label: "Front", gradient: "linear-gradient(#fff,#000)" },
-      ]);
-      expect(stationDoc.save).toHaveBeenCalled();
-      expect(res.status).toHaveBeenCalledWith(200);
-      expect(res.json).toHaveBeenCalledWith({
-        message: "Station updated successfully!",
-        station: { id: "station-2" },
-      });
-      expect(next).not.toHaveBeenCalled();
-    });
-
-    it("returns 404 when the station cannot be found", async () => {
-      StationMock.findById.mockResolvedValue(null);
-      const req = buildReq({ stationId: "missing-station" });
-      const res = buildRes();
-      const next = jest.fn();
-
-      await updateStation(req as any, res as any, next);
-
-      expect(next).toHaveBeenCalledWith(expect.any(HttpError));
-      const error = next.mock.calls[0][0] as HttpError;
-      expect(error.code).toBe(404);
-    });
-  });
-
   describe("deleteStation", () => {
-    it("deletes the station and returns confirmation", async () => {
-      const stationDoc = buildStationDoc();
-      StationMock.findById.mockResolvedValue(stationDoc);
-      stationDoc.deleteOne.mockResolvedValue(undefined);
-
-      const req = buildReq({ stationId: "station-3" });
-      const res = buildRes();
-      const next = jest.fn();
-
-      await deleteStation(req as any, res as any, next);
-
-      expect(stationDoc.deleteOne).toHaveBeenCalled();
-      expect(res.status).toHaveBeenCalledWith(200);
-      expect(res.json).toHaveBeenCalledWith({
-        message: "Station deleted successfully!",
-      });
-      expect(next).not.toHaveBeenCalled();
-    });
-
     it("returns 404 when the station cannot be found", async () => {
       StationMock.findById.mockResolvedValue(null);
       const req = buildReq({ stationId: "missing-station" });

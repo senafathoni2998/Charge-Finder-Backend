@@ -1,23 +1,31 @@
 import { Request, Response, NextFunction } from "express";
 import { validationResult } from "express-validator";
-import mongoose from "mongoose";
+import mongoose, { type ClientSession } from "mongoose";
 
-import HttpError from "../models/http-error";
+import HttpError, { toHttpError } from "../models/http-error";
 import Station from "../models/station";
+import User from "../models/user";
 import Vehicle from "../models/vehicle";
 import Reservation from "../models/reservation";
 import type { ConnectorType } from "../models/station";
 import {
   validateReservationWindow,
   getConnectorPorts,
-  countOverlappingReservations,
+  countReservedPorts,
   userHasOverlappingReservation,
   buildReservationPayload,
 } from "../services/reservation-service";
+import { carHasConnector } from "./station/station-charging-helpers";
 
-type SessionReq = Request & {
+type SessionReq<P = Request["params"]> = Request<P> & {
   user?: { id: string; role?: "admin" | "user" };
 };
+
+// Making one costs nothing, and all of them end up in one answer.
+const MAX_LISTED = 100;
+
+// The status is there because a station can close after somebody booked.
+const STATION_FIELDS = "name address status";
 
 const resolveSessionUser = (req: SessionReq) => {
   const user = req.user ?? req.session?.user;
@@ -40,13 +48,106 @@ const toDate = (value: unknown): Date => {
 const isConnectorType = (value: unknown): value is ConnectorType =>
   value === "CCS2" || value === "Type2" || value === "CHAdeMO";
 
+type Booking = {
+  userId: string;
+  stationId: string;
+  connectorType: ConnectorType;
+  start: Date;
+  end: Date;
+  vehicleId?: string;
+  notes?: unknown;
+};
+
+/** Saves a reservation, or throws why there is none to be had. Runs in one transaction. */
+const book = async (
+  { userId, stationId, connectorType, start, end, vehicleId, notes }: Booking,
+  session: ClientSession
+) => {
+  // Before anything is counted. Of two people who book here at the same time, one has
+  // to start over because of this, and then counts the other. Without it both could
+  // take the last port.
+  const station = await Station.findByIdAndUpdate(
+    stationId,
+    { $inc: { reservationSeq: 1 } },
+    { session }
+  ).lean();
+  if (!station) {
+    throw new HttpError("Station not found.", 404);
+  }
+  if (station.status === "OFFLINE") {
+    throw new HttpError("This station is offline.", 409);
+  }
+
+  const ports = getConnectorPorts(station, connectorType);
+  if (ports === null) {
+    throw new HttpError(`This station has no ${connectorType} connector.`, 422);
+  }
+  if (ports <= 0) {
+    throw new HttpError(`No ${connectorType} ports exist at this station.`, 409);
+  }
+
+  if (vehicleId !== undefined) {
+    const vehicle = await Vehicle.findById(vehicleId).session(session).lean();
+    if (!vehicle) {
+      throw new HttpError("Vehicle not found.", 404);
+    }
+    if (String(vehicle.owner) !== String(userId)) {
+      throw new HttpError("You do not own this vehicle.", 403);
+    }
+    if (!carHasConnector(vehicle, connectorType)) {
+      throw new HttpError("This vehicle doesn't have the selected connector.", 422);
+    }
+  }
+
+  // Before their other reservations are looked at, for the same reason: they may be booking
+  // somewhere else at the same time. An admin may also have suspended or deleted the account
+  // since the request came in.
+  const account = await User.findByIdAndUpdate(
+    userId,
+    { $inc: { reservationSeq: 1 } },
+    { session }
+  )
+    .select("status")
+    .lean();
+  if (!account) {
+    throw new HttpError("Authentication required.", 401);
+  }
+  if (account.status === "suspended") {
+    throw new HttpError("This account is suspended.", 403);
+  }
+
+  if (await userHasOverlappingReservation(userId, start, end, session)) {
+    throw new HttpError(
+      "You already have a reservation during this time window.",
+      409
+    );
+  }
+  if ((await countReservedPorts(stationId, connectorType, start, end, session)) >= ports) {
+    throw new HttpError(
+      `No ${connectorType} ports are available for the selected time.`,
+      409
+    );
+  }
+
+  const reservation = new Reservation({
+    user: userId,
+    station: stationId,
+    connectorType,
+    startTime: start,
+    endTime: end,
+    ...(vehicleId !== undefined ? { vehicle: vehicleId } : {}),
+    ...(typeof notes === "string" ? { notes } : {}),
+  });
+  return reservation.save({ session });
+};
+
 /**
  * Creates a reservation holding one connector-type port at a station for a window.
  *
  * @authentication Required.
- * @eligibility Window must satisfy the booking rules; the user may not already hold an
- *   overlapping reservation; and the connector type must have a free port for the
- *   window (capacity = connector.ports).
+ * @eligibility Window must satisfy the booking rules; the station must be online; the car
+ *   must have the plug; the user may not already hold an overlapping reservation; and the
+ *   connector type must have a free port for the whole window (capacity = its ports).
  * @body stationId, connectorType, startTime, endTime, vehicleId?, notes?
  */
 const createReservation = async (
@@ -87,76 +188,14 @@ const createReservation = async (
   }
 
   try {
-    const station = await Station.findById(stationId).lean();
-    if (!station) {
-      return next(new HttpError("Station not found.", 404));
-    }
-
-    const ports = getConnectorPorts(station, connectorType);
-    if (ports === null) {
-      return next(
-        new HttpError(
-          `This station has no ${connectorType} connector.`,
-          422
-        )
-      );
-    }
-    if (ports <= 0) {
-      return next(
-        new HttpError(
-          `No ${connectorType} ports exist at this station.`,
-          409
-        )
-      );
-    }
-
-    // If a vehicle is supplied it must belong to the caller.
-    if (vehicleId !== undefined) {
-      const vehicle = await Vehicle.findById(vehicleId).lean();
-      if (!vehicle) {
-        return next(new HttpError("Vehicle not found.", 404));
-      }
-      if (String((vehicle as { owner?: unknown }).owner) !== String(userId)) {
-        return next(new HttpError("You do not own this vehicle.", 403));
-      }
-    }
-
-    if (await userHasOverlappingReservation(userId, start, end)) {
-      return next(
-        new HttpError(
-          "You already have a reservation during this time window.",
-          409
-        )
-      );
-    }
-
-    const reserved = await countOverlappingReservations(
-      stationId,
-      connectorType,
-      start,
-      end
+    const reservation = await mongoose.connection.transaction((session) =>
+      book(
+        { userId, stationId, connectorType, start, end, vehicleId, notes },
+        session
+      )
     );
-    if (reserved >= ports) {
-      return next(
-        new HttpError(
-          `No ${connectorType} ports are available for the selected time.`,
-          409
-        )
-      );
-    }
-
-    const reservation = new Reservation({
-      user: userId,
-      station: stationId,
-      connectorType,
-      startTime: start,
-      endTime: end,
-      ...(vehicleId !== undefined ? { vehicle: vehicleId } : {}),
-      ...(typeof notes === "string" ? { notes } : {}),
-    });
-    await reservation.save();
     await reservation.populate([
-      { path: "station", select: "name address" },
+      { path: "station", select: STATION_FIELDS },
       { path: "vehicle", select: "name" },
     ]);
 
@@ -167,14 +206,13 @@ const createReservation = async (
       ),
     });
   } catch (err) {
-    return next(
-      new HttpError("Creating reservation failed, please try again.", 500)
-    );
+    return next(toHttpError(err, "Creating reservation failed, please try again."));
   }
 };
 
 /**
- * Lists the authenticated user's reservations, soonest-starting first.
+ * Lists the authenticated user's reservations: the latest first, or the next one first
+ * when only those to come are asked for.
  *
  * @authentication Required.
  * @query status (ACTIVE|CANCELLED), upcoming (true → only not-yet-elapsed ACTIVE)
@@ -204,8 +242,9 @@ const getMyReservations = async (
   let reservations;
   try {
     reservations = await Reservation.find(filter)
-      .sort({ startTime: -1 })
-      .populate("station", "name address")
+      .sort({ startTime: upcoming ? 1 : -1 })
+      .limit(MAX_LISTED)
+      .populate("station", STATION_FIELDS)
       .populate("vehicle", "name")
       .lean();
   } catch (err) {
@@ -228,7 +267,7 @@ const getMyReservations = async (
  * @authentication Required.
  */
 const getReservationById = async (
-  req: SessionReq,
+  req: SessionReq<{ reservationId: string }>,
   res: Response,
   next: NextFunction
 ) => {
@@ -252,7 +291,7 @@ const getReservationById = async (
   let reservation;
   try {
     reservation = await Reservation.findById(reservationId)
-      .populate("station", "name address")
+      .populate("station", STATION_FIELDS)
       .populate("vehicle", "name")
       .lean();
   } catch (err) {
@@ -281,7 +320,7 @@ const getReservationById = async (
  * @authentication Required.
  */
 const cancelReservation = async (
-  req: SessionReq,
+  req: SessionReq<{ reservationId: string }>,
   res: Response,
   next: NextFunction
 ) => {
@@ -304,7 +343,9 @@ const cancelReservation = async (
 
   let reservation;
   try {
-    reservation = await Reservation.findById(reservationId);
+    reservation = await Reservation.findById(reservationId)
+      .populate("station", STATION_FIELDS)
+      .populate("vehicle", "name");
   } catch (err) {
     return next(
       new HttpError("Cancelling reservation failed, please try again.", 500)
@@ -389,12 +430,7 @@ const getAvailability = async (
       );
     }
 
-    const reserved = await countOverlappingReservations(
-      stationId,
-      connectorType,
-      start,
-      end
-    );
+    const reserved = await countReservedPorts(stationId, connectorType, start, end);
 
     res.status(200).json({
       stationId,
@@ -419,7 +455,7 @@ const getAvailability = async (
  * @query upcoming (true → only not-yet-elapsed ACTIVE), status (ACTIVE|CANCELLED)
  */
 const getStationReservations = async (
-  req: Request,
+  req: Request<{ stationId: string }>,
   res: Response,
   next: NextFunction
 ) => {

@@ -1,9 +1,12 @@
 node_modules
 npm-debug.log
 .env
+.env.*
 dist
 coverage
+uploads
 .git
 .gitignore
+.github
 Dockerfile
-docker-compose.yml
+docker-compose*.yml

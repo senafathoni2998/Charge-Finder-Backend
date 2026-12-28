@@ -204,43 +204,57 @@ describe("station-read controllers", () => {
     expect(res.vary).toHaveBeenCalledWith("Cookie");
   });
 
-  it("uses a $geoNear aggregation (not a full scan) when location is provided", async () => {
-    StationMock.aggregate.mockResolvedValue([
-      {
-        _id: "station-1",
-        name: "Nearby",
-        lat: 1.01,
-        lng: 2.01,
-        distanceMeters: 1500,
-      },
-    ]);
-
-    const req = { query: { lat: "1", lng: "2", radiusKm: "5" } };
-    const res = buildRes();
-    const next = jest.fn();
-
-    await getStations(req as any, res as any, next);
-
-    // Proximity path must hit the geo index via aggregate, never Station.find().
-    expect(StationMock.aggregate).toHaveBeenCalledTimes(1);
-    expect(StationMock.find).not.toHaveBeenCalled();
-
-    const pipeline = StationMock.aggregate.mock.calls[0][0];
-    expect(pipeline[0]).toHaveProperty("$geoNear");
-    expect(pipeline[0].$geoNear.near).toEqual({
-      type: "Point",
-      coordinates: [2, 1],
-    });
-    expect(pipeline[0].$geoNear.maxDistance).toBe(5000);
-
-    const payload = res.json.mock.calls[0][0] as {
-      stations: Array<{ id: string; distanceKm: number; isChargingHere: boolean }>;
+  // What ends up in the list is tested against a real database, in nearby-stations.test.ts.
+  describe("stations nearby", () => {
+    const pipelineFor = async (query: Record<string, string>) => {
+      StationMock.aggregate.mockResolvedValue([]);
+      await getStations({ query } as any, buildRes() as any, jest.fn());
+      const [near, limit] = StationMock.aggregate.mock.calls[0][0];
+      return { near: near.$geoNear, limit: limit.$limit };
     };
-    expect(payload.stations).toHaveLength(1);
-    expect(payload.stations[0].id).toBe("station-1");
-    expect(payload.stations[0].distanceKm).toBe(1.5);
-    expect(payload.stations[0].isChargingHere).toBe(false);
-    expect(next).not.toHaveBeenCalled();
+
+    it("come from the index, never from a scan of all stations", async () => {
+      const { near } = await pipelineFor({ lat: "1", lng: "2", radiusKm: "5" });
+
+      expect(near.near).toEqual({ type: "Point", coordinates: [2, 1] });
+      expect(StationMock.find).not.toHaveBeenCalled();
+    });
+
+    it("say how far each of them is, and whether this driver charges there", async () => {
+      StationMock.aggregate.mockResolvedValue([
+        { _id: "station-1", name: "Nearby", lat: 1.01, lng: 2.01 },
+        { _id: "station-2", name: "Here", lat: 1, lng: 2 },
+      ]);
+      ChargingTicketMock.find.mockReturnValue({
+        lean: jest.fn().mockResolvedValue([{ station: "station-1" }]),
+      });
+      const res = buildRes();
+
+      await getStations(
+        { query: { lat: "1", lng: "2", radiusKm: "5" }, user: { id: "u" } } as any,
+        res as any,
+        jest.fn()
+      );
+
+      expect(res.json.mock.calls[0][0].stations).toEqual([
+        { id: "station-2", name: "Here", lat: 1, lng: 2, distanceKm: 0, isChargingHere: false },
+        { id: "station-1", name: "Nearby", lat: 1.01, lng: 2.01, distanceKm: 1.57, isChargingHere: true },
+      ]);
+    });
+
+    // GET /api/stations is public. Whatever is asked for, the database reads at most 300
+    // stations and no further than 500 km, and Redis keeps no entry of its own for it.
+    it("are bounded, whatever is asked for", async () => {
+      const { near, limit } = await pipelineFor({
+        lat: "1",
+        lng: "2",
+        limit: "5000000",
+        radiusKm: "99999999",
+      });
+
+      expect(limit).toBe(300);
+      expect(near.maxDistance).toBeLessThan(502_000);
+    });
   });
 
   it("rejects invalid station ids", async () => {
@@ -279,6 +293,51 @@ describe("station-read controllers", () => {
     expect(cacheControlOf(res)).toBe(
       "private, max-age=15, stale-while-revalidate=60"
     );
+  });
+
+  // Where someone is charging is where they are. A session from before a password
+  // change, or of a suspended account, still names its user; only optionalAuth
+  // knows whether it counts.
+  describe("a visitor whose session was not accepted", () => {
+    const session = { user: { id: "user-1" } };
+
+    it("is a guest on the station list", async () => {
+      (Station.find as unknown as jest.Mock).mockReturnValue({
+        select: jest.fn().mockReturnThis(),
+        sort: jest.fn().mockReturnThis(),
+        limit: jest.fn().mockReturnThis(),
+        lean: jest.fn().mockResolvedValue([]),
+        then: (done: (rows: unknown[]) => void) => done([]),
+      });
+      const res = buildRes();
+
+      await getStations({ query: {}, session } as any, res as any, jest.fn());
+
+      expect(ChargingTicket.find).not.toHaveBeenCalled();
+      expect(cacheControlOf(res)).toContain("public");
+    });
+
+    it("is a guest on the station page", async () => {
+      (validationResult as unknown as jest.Mock).mockReturnValue({
+        isEmpty: () => true,
+      });
+      (mongoose.Types.ObjectId.isValid as unknown as jest.Mock).mockReturnValue(true);
+      (Station.findById as unknown as jest.Mock).mockResolvedValue({
+        toObject: () => ({ id: "station-1" }),
+      });
+      const res = buildRes();
+
+      await getStationById(
+        { params: { stationId: "station-1" }, session } as any,
+        res as any,
+        jest.fn()
+      );
+
+      expect(ChargingTicket.findOne).not.toHaveBeenCalled();
+      expect(res.json).toHaveBeenCalledWith({
+        station: { id: "station-1", isChargingHere: false },
+      });
+    });
   });
 
   describe("getStationAvailability", () => {

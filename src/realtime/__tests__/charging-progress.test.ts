@@ -3,6 +3,7 @@ import {
   buildChargingProgressKey,
   broadcastChargingProgress,
   clearChargingProgressTimer,
+  countChargingProgressTimers,
   ensureChargingProgressTimer,
   shouldNotifyTargetReached,
 } from "../charging-progress";
@@ -23,19 +24,30 @@ jest.mock("../../services/charging-ticket-service", () => ({
   })),
   buildChargingTicketPayload: jest.fn(),
   calculateChargingProgressPercent: jest.fn(),
-  finalizeChargingTicket: jest.fn().mockResolvedValue({}),
+  finalizeChargingTicket: jest.fn().mockResolvedValue(true),
   resolveChargingDurationMsForTicket: jest.fn().mockResolvedValue(3600000),
   resolveChargingDurationMsFromSnapshot: jest.fn().mockReturnValue(3600000),
   updateVehicleBatteryPercentage: jest.fn().mockResolvedValue({}),
 }));
 
-jest.mock("../../services/charging-history-service", () => ({
-  recordChargingHistory: jest.fn().mockResolvedValue({}),
+// Whoever asks the database hears that the account is suspended.
+jest.mock("../../models/user", () => ({
+  __esModule: true,
+  default: {
+    findById: jest.fn(() => ({
+      select: () => ({
+        lean: () => Promise.resolve({ role: "user", status: "suspended" }),
+      }),
+    })),
+  },
 }));
+
+jest.mock("../../logger", () => ({ logger: { warn: jest.fn() } }));
 
 // Access mocked modules
 const ChargingTicket = require("../../models/charging-ticket").default;
 const chargingService = require("../../services/charging-ticket-service");
+const { logger } = require("../../logger");
 
 describe("charging-progress", () => {
   beforeEach(() => {
@@ -208,6 +220,52 @@ describe("charging-progress", () => {
       }).not.toThrow();
     });
 
+    // The dedupe guard `chargingTimers.has(ticketId)` runs synchronously, but the
+    // map is only written after `await buildChargingTicketPayload(...)` yields the
+    // event loop. Two concurrent calls both pass the guard and both setInterval;
+    // the second `set` overwrites the first id, orphaning a timer that no longer
+    // has a map entry and so can never be cleared. It then writes to Mongo every
+    // 5s forever. Four call sites reach this on the happy path — start-charging,
+    // the WS connection handler, active-ticket and update-progress — so a user
+    // opening a station page as their session starts is enough to trigger it.
+    it("creates exactly one interval when two callers race", async () => {
+      const mockTicket = {
+        _id: { toString: () => "ticket-race" },
+        user: "user-123",
+        station: "station-456",
+        vehicle: "vehicle-789",
+        startedAt: new Date(),
+        chargingStatus: "IN_PROGRESS",
+      };
+
+      let releasePayload!: (value: unknown) => void;
+      chargingService.buildChargingTicketPayload.mockReturnValue(
+        new Promise((resolve) => {
+          releasePayload = resolve;
+        })
+      );
+      chargingService.resolveChargingDurationMsFromSnapshot.mockReturnValue(3_600_000);
+      chargingService.calculateChargingProgressPercent.mockReturnValue(10);
+      ChargingTicket.updateOne.mockResolvedValue({ matchedCount: 1 });
+
+      const setIntervalSpy = jest.spyOn(global, "setInterval");
+
+      // Both calls happen before the payload promise settles — the exact window
+      // the guard fails to cover.
+      ensureChargingProgressTimer(mockTicket);
+      ensureChargingProgressTimer(mockTicket);
+
+      releasePayload({ id: "ticket-race", progressPercent: 0 });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+
+      setIntervalSpy.mockRestore();
+      clearChargingProgressTimer("ticket-race");
+    });
+
     it("creates timer for valid IN_PROGRESS ticket", async () => {
       const mockTicket = {
         _id: { toString: () => "ticket-new" },
@@ -336,8 +394,6 @@ describe("charging-progress", () => {
       });
       chargingService.resolveChargingDurationMsFromSnapshot.mockReturnValue(3600000);
       chargingService.calculateChargingProgressPercent.mockReturnValue(100);
-      chargingService.finalizeChargingTicket.mockResolvedValue({});
-      chargingService.updateVehicleBatteryPercentage.mockResolvedValue({});
 
       ensureChargingProgressTimer(mockTicket);
 
@@ -346,11 +402,51 @@ describe("charging-progress", () => {
       jest.advanceTimersByTime(0);
       await Promise.resolve();
 
-      // Verify finalization was attempted
+      // The history and the battery go along, so they cannot get lost on their own.
       expect(chargingService.finalizeChargingTicket).toHaveBeenCalledWith(
         "ticket-complete",
-        "user-123"
+        "user-123",
+        {
+          ticketSnapshot: expect.objectContaining({ progressPercent: 100 }),
+          outcome: "COMPLETED",
+          endedAt: expect.any(Date),
+          vehicleBatteryPercent: 50,
+        }
       );
+    });
+
+    // Its owner can no longer press Stop, so a charge that did not end by itself would
+    // keep the port forever.
+    it("finishes a charge after its account was suspended, and lets go of the port", async () => {
+      const settle = async () => {
+        for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      };
+      const before = countChargingProgressTimers();
+      chargingService.buildChargingTicketPayload.mockResolvedValue({ progressPercent: 0 });
+      chargingService.calculateChargingProgressPercent.mockReturnValue(50);
+
+      ensureChargingProgressTimer({
+        _id: { toString: () => "ticket-suspended" },
+        user: "user-suspended",
+        station: "station-456",
+        startedAt: new Date(),
+        chargingStatus: "IN_PROGRESS",
+      });
+      await settle();
+      expect(chargingService.finalizeChargingTicket).not.toHaveBeenCalled();
+      expect(countChargingProgressTimers()).toBe(before + 1);
+
+      chargingService.calculateChargingProgressPercent.mockReturnValue(100);
+      jest.advanceTimersByTime(5000);
+      await settle();
+
+      // finalizeChargingTicket is what gives the port back.
+      expect(chargingService.finalizeChargingTicket).toHaveBeenCalledWith(
+        "ticket-suspended",
+        "user-suspended",
+        expect.objectContaining({ outcome: "COMPLETED" })
+      );
+      expect(countChargingProgressTimers()).toBe(before);
     });
 
     it("clears timer when ticket not found in DB", async () => {
@@ -403,6 +499,43 @@ describe("charging-progress", () => {
 
       // Should not throw, just exit early
       expect(chargingService.resolveChargingDurationMsFromSnapshot).not.toHaveBeenCalled();
+    });
+
+    // Nobody waits for the start of a timer, so an error that got out of it ended the
+    // whole process. The slot has to be free again too: the sweep that looks for charges
+    // without a timer passes over one that seems to have it.
+    it("gives a charge that could not start its timer another chance", async () => {
+      const mockTicket = {
+        _id: { toString: () => "ticket-retry" },
+        user: "user-123",
+        station: "station-456",
+        startedAt: new Date(),
+        chargingStatus: "IN_PROGRESS",
+      };
+      const settle = async () => {
+        for (let i = 0; i < 5; i += 1) await Promise.resolve();
+      };
+      const before = countChargingProgressTimers();
+      const failure = Promise.reject(new Error("over quota"));
+      failure.catch(() => {});
+      chargingService.buildChargingTicketPayload.mockReturnValueOnce(failure);
+
+      ensureChargingProgressTimer(mockTicket);
+      await settle();
+
+      expect(countChargingProgressTimers()).toBe(before);
+      expect(logger.warn).toHaveBeenCalledWith(
+        expect.objectContaining({ err: expect.any(Error), ticketId: "ticket-retry" }),
+        expect.any(String)
+      );
+
+      chargingService.buildChargingTicketPayload.mockResolvedValue({ progressPercent: 0 });
+      chargingService.calculateChargingProgressPercent.mockReturnValue(10);
+      ensureChargingProgressTimer(mockTicket);
+      await settle();
+
+      expect(countChargingProgressTimers()).toBe(before + 1);
+      clearChargingProgressTimer("ticket-retry");
     });
   });
 });

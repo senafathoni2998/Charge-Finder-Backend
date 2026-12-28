@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  # docker-publish.yml runs these before it publishes anything.
+  workflow_call:
 
 jobs:
   test:
@@ -13,7 +15,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
 
       - name: Install deps
@@ -27,3 +29,16 @@ jobs:
 
       - name: Run unit tests
         run: npm run test:ci
+
+      # Transactions need a replica set. A service container cannot be started with
+      # --replSet, so this one is started by hand.
+      - name: Start MongoDB
+        run: |
+          docker run -d --name mongo -p 27017:27017 mongo:8 --replSet rs0
+          timeout 60 sh -c 'until docker exec mongo mongosh --quiet --eval "db.adminCommand(\"ping\")"; do sleep 1; done'
+          docker exec mongo mongosh --quiet --eval 'rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "localhost:27017" }] })'
+
+      - name: Run database tests
+        run: npm run test:db -- --ci --runInBand
+        env:
+          TEST_MONGO_URI: mongodb://localhost:27017/?replicaSet=rs0

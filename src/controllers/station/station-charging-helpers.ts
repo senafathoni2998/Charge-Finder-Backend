@@ -31,5 +31,11 @@ const isChargingSpeedSupported = (
   );
 };
 
+/** A car that lists no plugs is not ruled out: nobody filled them in. */
+const carHasConnector = (
+  car: { connector_type?: string[] | null },
+  connectorType: string
+) => !car.connector_type?.length || car.connector_type.includes(connectorType);
+
 export type { ChargingSpeed };
-export { resolveChargingSpeed, isChargingSpeedSupported };
+export { carHasConnector, resolveChargingSpeed, isChargingSpeedSupported };

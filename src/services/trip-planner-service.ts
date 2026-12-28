@@ -1,25 +1,34 @@
-import {
-  haversineKm,
-  pointToSegmentKm,
-  type LatLng,
-} from "../utils/geo";
+import { sphereKm, toSphere, type LatLng, type SpherePoint } from "../utils/geo";
+import { POOR_SCORE } from "./station-trust";
+
+/**
+ * How much longer a road is than the straight line between two places. An estimate for
+ * Indonesia: there is no routing engine that knows the roads.
+ */
+export const ROAD_FACTOR = 1.4;
+
+// Only used to compare one route with another.
+const SPEED_KMH = 60;
+// Leaving the road, plugging in and paying.
+const STOP_HOURS = 10 / 60;
+// For a stop where drivers say that one cannot charge. So long that a route only has one
+// when there is no other way, and then as few as possible.
+const UNRELIABLE_STOP_HOURS = 1000;
 
 // Planner tuning / product defaults. Overridable per-request in the controller.
 export const TRIP_DEFAULTS = {
   EFFICIENCY_KWH_PER_100KM: 18, // ~typical EV consumption
   BUFFER_PERCENT: 10, // always keep this much charge in reserve
   CHARGE_TO_PERCENT: 80, // assumed recharge target at each stop (fast-charge sweet spot)
-  MAX_DETOUR_KM: 25, // how far off the direct line a candidate station may sit
-  MAX_STOPS: 50, // hard cap on stops (also bounds search depth)
-  MIN_PROGRESS_KM: 1, // each stop must get at least this much closer (guarantees termination)
-  // Search bounds: at each stop we try the FANOUT best candidates and backtrack on a
-  // dead-end, up to MAX_NODES expanded states — enough to recover from the greedy trap
-  // (a nearer stop leading to a viable chain) while keeping worst-case work bounded.
-  FANOUT: 5,
-  MAX_NODES: 4000,
+  MAX_DETOUR_KM: 25, // how much longer one stop may make the trip
 };
 
 export type PlanStationConnector = { type: string; powerKW: number };
+export type PlanStationTrust = {
+  trustScore: number | null;
+  trustSampleCount: number;
+  reportedBroken: boolean;
+};
 export type PlanStation = {
   id: string;
   name?: string;
@@ -27,23 +36,31 @@ export type PlanStation = {
   lat: number;
   lng: number;
   connectors: PlanStationConnector[];
+  /** What drivers say about it, passed on with the stop. */
+  trust?: PlanStationTrust;
 };
 
 export type PlanParams = {
   origin: LatLng;
   destination: LatLng;
   fullRangeKm: number;
+  efficiencyKwhPer100Km: number;
   startBatteryPercent: number;
   bufferPercent: number;
   chargeToPercent: number;
   allowedConnectorTypes: string[];
   minPowerKW: number;
   maxDetourKm: number;
-  maxStops?: number;
 };
 
 export type PlanStop = {
-  station: { id: string; name?: string; address?: string; lat: number; lng: number };
+  station: {
+    id: string;
+    name?: string;
+    address?: string;
+    lat: number;
+    lng: number;
+  } & Partial<PlanStationTrust>;
   connectorType: string;
   powerKW: number;
   distanceFromPrevKm: number;
@@ -113,7 +130,7 @@ const selectConnector = (
     if (allowedTypes.length > 0 && !allowedTypes.includes(c.type)) {
       continue;
     }
-    if (c.powerKW < minPowerKW) {
+    if (c.powerKW <= 0 || c.powerKW < minPowerKW) {
       continue;
     }
     if (!best || c.powerKW > best.powerKW) {
@@ -123,29 +140,52 @@ const selectConnector = (
   return best;
 };
 
-const percentForKm = (km: number, fullRangeKm: number) =>
-  fullRangeKm > 0 ? (km / fullRangeKm) * 100 : 0;
+/** Whether drivers say that one cannot charge there. */
+const isUnreliable = ({ trust }: PlanStation) =>
+  trust !== undefined &&
+  (trust.reportedBroken ||
+    (trust.trustScore !== null && trust.trustScore < POOR_SCORE));
 
-type Candidate = {
-  station: PlanStation;
-  connector: PlanStationConnector;
+/** Somewhere the trip can go: its start, its destination, or a station to charge at. */
+type Place = {
   point: LatLng;
-  reachKm: number;
-  remainingKm: number;
-  detourKm: number;
+  sphere: SpherePoint;
+  label: string;
+  stop?: { station: PlanStation; connector: PlanStationConnector; detourKm: number };
+  toDestinationKm: number;
+  // The fastest way here that is known so far, and when one can leave again.
+  hours: number;
+  previous: Place | null;
+  legKm: number;
+  settled: boolean;
 };
 
+const placeAt = (point: LatLng, label: string): Place => ({
+  point,
+  sphere: toSphere(point),
+  label,
+  toDestinationKm: 0,
+  hours: Infinity,
+  previous: null,
+  legKm: 0,
+  settled: false,
+});
+
+const roadKm = (from: Place, to: Place) =>
+  sphereKm(from.sphere, to.sphere) * ROAD_FACTOR;
+
+/** The least a trip through this place can take. */
+const leastHours = (place: Place) => place.hours + place.toDestinationKm / SPEED_KMH;
+
 /**
- * Plans a range-aware trip: inserts charging stops (chosen from `stations`) so every
- * leg stays within the vehicle's usable range and it always keeps `bufferPercent` in
- * reserve.
+ * Plans a range-aware trip: the fastest way to the destination that never touches the
+ * last `bufferPercent` of the battery, with a stop to charge wherever that is needed.
+ * It avoids the stations where drivers could not charge, as far as that is possible.
  *
- * Search: at each stop the reachable, corridor-eligible, progress-making stations are
- * ranked (farthest progress first, then smaller detour, then more power); the planner
- * explores the FANOUT best and BACKTRACKS on a dead-end, bounded by MAX_NODES. So —
- * unlike a pure greedy — a feasible route is found even when the most aggressive first
- * stop dead-ends. The strict progress requirement (each stop >= MIN_PROGRESS_KM closer)
- * plus the depth/node bounds guarantee termination.
+ * The car leaves every stop with the same charge, `chargeToPercent`, so what can follow
+ * a stop does not depend on how one got there. That makes this a shortest path problem
+ * in which every station is looked at only once (A*, with the drive that is left as the
+ * least it can still take). It finds a route whenever there is one.
  *
  * Pure: candidate stations are supplied by the caller (the controller does the geo
  * query). Returns a feasible plan or `{ feasible: false, reason }`.
@@ -166,16 +206,14 @@ export const planTrip = (
     maxDetourKm,
   } = params;
 
-  const maxStops = Math.max(
-    0,
-    Math.floor(params.maxStops ?? TRIP_DEFAULTS.MAX_STOPS)
-  );
-  const { MIN_PROGRESS_KM, FANOUT, MAX_NODES } = TRIP_DEFAULTS;
-
+  const percentFor = (km: number) => (km / fullRangeKm) * 100;
+  const batteryKwh = (fullRangeKm * params.efficiencyKwhPer100Km) / 100;
   const reserveKm = fullRangeKm * (bufferPercent / 100);
   const usableStartKm = fullRangeKm * (startBatteryPercent / 100) - reserveKm;
   const perStopUsableKm = fullRangeKm * (chargeToPercent / 100) - reserveKm;
-  const directDistanceKm = haversineKm(origin, destination);
+  const start = placeAt(origin, "origin");
+  const end = placeAt(destination, "destination");
+  const directDistanceKm = roadKm(start, end);
 
   const base: Omit<TripPlan, "feasible" | "reason"> = {
     directDistanceKm: round2(directDistanceKm),
@@ -191,7 +229,7 @@ export const planTrip = (
 
   // Trivial: same place.
   if (directDistanceKm === 0) {
-    return { ...base, feasible: true, totalDistanceKm: 0, totalStops: 0 };
+    return { ...base, feasible: true };
   }
   // Can we even leave the origin toward anything useful?
   if (usableStartKm <= 0) {
@@ -200,161 +238,109 @@ export const planTrip = (
     );
   }
 
-  // Candidates reachable from `current` on `usableNow` km that get strictly closer and
-  // stay within the corridor. Ranked best-first.
-  const candidatesFrom = (
-    current: LatLng,
-    usableNow: number,
-    visited: Set<string>
-  ): Candidate[] => {
-    const distToDest = haversineKm(current, destination);
-    const out: Candidate[] = [];
-    for (const station of stations) {
-      if (visited.has(station.id)) continue;
-      const connector = selectConnector(station, allowedConnectorTypes, minPowerKW);
-      if (!connector) continue;
-      const point: LatLng = { lat: station.lat, lng: station.lng };
-      const reachKm = haversineKm(current, point);
-      if (reachKm > usableNow) continue;
-      const remainingKm = haversineKm(point, destination);
-      if (remainingKm > distToDest - MIN_PROGRESS_KM) continue;
-      const detourKm = pointToSegmentKm(point, origin, destination);
-      if (detourKm > maxDetourKm) continue;
-      out.push({ station, connector, point, reachKm, remainingKm, detourKm });
-    }
-    out.sort(
-      (a, b) =>
-        a.remainingKm - b.remainingKm ||
-        a.detourKm - b.detourKm ||
-        b.connector.powerKW - a.connector.powerKW
+  const places = [end];
+  for (const station of stations) {
+    const connector = selectConnector(station, allowedConnectorTypes, minPowerKW);
+    if (!connector) continue;
+    const place = placeAt(
+      { lat: station.lat, lng: station.lng },
+      station.name ?? station.id
     );
-    return out;
-  };
+    place.toDestinationKm = roadKm(place, end);
+    const detourKm = roadKm(start, place) + place.toDestinationKm - directDistanceKm;
+    if (detourKm > maxDetourKm) continue;
+    place.stop = { station, connector, detourKm };
+    places.push(place);
+  }
 
-  type SearchResult = { stops: PlanStop[]; legs: PlanLeg[]; cumulativeKm: number };
-
-  const budget = { nodes: 0, hitLimit: false };
-
-  const search = (
-    current: LatLng,
-    currentLabel: string,
-    usableNow: number,
-    batteryPercent: number,
-    cumulativeKm: number,
-    visited: Set<string>,
-    depth: number
-  ): SearchResult | null => {
-    const distToDest = haversineKm(current, destination);
-
-    // Destination in range → final leg, done.
-    if (distToDest <= usableNow) {
-      const arrival = clampPercent(
-        batteryPercent - percentForKm(distToDest, fullRangeKm)
-      );
-      return {
-        stops: [],
-        legs: [
-          {
-            from: { ...current, label: currentLabel },
-            to: { ...destination, label: "destination" },
-            distanceKm: round2(distToDest),
-            arrivalBatteryPercent: round1(arrival),
-          },
-        ],
-        cumulativeKm: cumulativeKm + distToDest,
-      };
-    }
-
-    if (depth >= maxStops) return null; // out of stop budget on this path
-    if (perStopUsableKm <= MIN_PROGRESS_KM) return null; // a full charge can't advance
-    if (budget.nodes >= MAX_NODES) {
-      budget.hitLimit = true;
-      return null;
-    }
-    budget.nodes += 1;
-
-    const candidates = candidatesFrom(current, usableNow, visited).slice(0, FANOUT);
-    for (const c of candidates) {
-      const arrival = clampPercent(
-        batteryPercent - percentForKm(c.reachKm, fullRangeKm)
-      );
-      const nextVisited = new Set(visited);
-      nextVisited.add(c.station.id);
-      const sub = search(
-        c.point,
-        c.station.name ?? c.station.id,
-        perStopUsableKm,
-        chargeToPercent,
-        cumulativeKm + c.reachKm,
-        nextVisited,
-        depth + 1
-      );
-      if (sub) {
-        const stop: PlanStop = {
-          station: {
-            id: c.station.id,
-            name: c.station.name,
-            address: c.station.address,
-            lat: c.station.lat,
-            lng: c.station.lng,
-          },
-          connectorType: c.connector.type,
-          powerKW: c.connector.powerKW,
-          distanceFromPrevKm: round2(c.reachKm),
-          cumulativeKm: round2(cumulativeKm + c.reachKm),
-          detourKm: round2(c.detourKm),
-          arrivalBatteryPercent: round1(arrival),
-          departBatteryPercent: round1(chargeToPercent),
-        };
-        const leg: PlanLeg = {
-          from: { ...current, label: currentLabel },
-          to: { ...c.point, label: c.station.name ?? c.station.id },
-          distanceKm: round2(c.reachKm),
-          arrivalBatteryPercent: round1(arrival),
-        };
-        return {
-          stops: [stop, ...sub.stops],
-          legs: [leg, ...sub.legs],
-          cumulativeKm: sub.cumulativeKm,
-        };
+  let here = start;
+  here.hours = 0;
+  while (here !== end) {
+    here.settled = true;
+    const usableKm = here === start ? usableStartKm : perStopUsableKm;
+    const battery = here === start ? startBatteryPercent : chargeToPercent;
+    let best: Place | null = null;
+    for (const next of places) {
+      if (next.settled) continue;
+      const km = roadKm(here, next);
+      if (km <= usableKm) {
+        let hours = here.hours + km / SPEED_KMH;
+        if (next.stop) {
+          const missing = chargeToPercent - (battery - percentFor(km));
+          hours +=
+            (isUnreliable(next.stop.station) ? UNRELIABLE_STOP_HOURS : STOP_HOURS) +
+            ((Math.max(0, missing) / 100) * batteryKwh) / next.stop.connector.powerKW;
+        }
+        if (hours < next.hours) {
+          next.hours = hours;
+          next.previous = here;
+          next.legKm = km;
+        }
+      }
+      if (next.previous && (!best || leastHours(next) < leastHours(best))) {
+        best = next;
       }
     }
-    return null;
-  };
-
-  const result = search(
-    origin,
-    "origin",
-    usableStartKm,
-    startBatteryPercent,
-    0,
-    new Set<string>(),
-    0
-  );
-
-  if (!result) {
-    if (perStopUsableKm <= MIN_PROGRESS_KM) {
+    if (!best) {
       return infeasible(
-        "Charge target does not clear the reserve buffer by enough to make progress — raise chargeToPercent or lower bufferPercent."
+        perStopUsableKm <= 1
+          ? "Charge target does not clear the reserve buffer by enough to make progress — raise chargeToPercent or lower bufferPercent."
+          : "No feasible route found within the range, corridor and connector constraints. " +
+              "Try a larger detour, a lower minimum power, more connector types, or a higher charge target."
       );
     }
-    if (budget.hitLimit) {
-      return infeasible(
-        "Route search hit its complexity limit before finding a route — narrow the corridor or tighten constraints and try again."
-      );
-    }
-    return infeasible(
-      "No feasible route found within the range, corridor and connector constraints. " +
-        "Try a larger detour, a lower minimum power, more connector types, or a higher charge target."
-    );
+    here = best;
   }
+
+  const route: Place[] = [];
+  for (let place: Place | null = end; place; place = place.previous) {
+    route.unshift(place);
+  }
+
+  const stops: PlanStop[] = [];
+  const legs: PlanLeg[] = [];
+  let totalKm = 0;
+  let battery = startBatteryPercent;
+  route.slice(1).forEach((to, i) => {
+    const from = route[i];
+    totalKm += to.legKm;
+    const arrivalBatteryPercent = round1(
+      clampPercent(battery - percentFor(to.legKm))
+    );
+    legs.push({
+      from: { ...from.point, label: from.label },
+      to: { ...to.point, label: to.label },
+      distanceKm: round2(to.legKm),
+      arrivalBatteryPercent,
+    });
+    if (!to.stop) return;
+    const { station, connector, detourKm } = to.stop;
+    stops.push({
+      station: {
+        id: station.id,
+        name: station.name,
+        address: station.address,
+        lat: station.lat,
+        lng: station.lng,
+        ...station.trust,
+      },
+      connectorType: connector.type,
+      powerKW: connector.powerKW,
+      distanceFromPrevKm: round2(to.legKm),
+      cumulativeKm: round2(totalKm),
+      detourKm: round2(detourKm),
+      arrivalBatteryPercent,
+      departBatteryPercent: round1(chargeToPercent),
+    });
+    battery = chargeToPercent;
+  });
 
   return {
     ...base,
     feasible: true,
-    totalDistanceKm: round2(result.cumulativeKm),
-    totalStops: result.stops.length,
-    stops: result.stops,
-    legs: result.legs,
+    totalDistanceKm: round2(totalKm),
+    totalStops: stops.length,
+    stops,
+    legs,
   };
 };

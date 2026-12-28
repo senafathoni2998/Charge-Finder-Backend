@@ -7,25 +7,17 @@ import {
   getStationReservations,
 } from "../reservation-controllers";
 import Station from "../../models/station";
-import Vehicle from "../../models/vehicle";
 import Reservation from "../../models/reservation";
 import { validationResult } from "express-validator";
 import {
   validateReservationWindow,
   getConnectorPorts,
-  countOverlappingReservations,
-  userHasOverlappingReservation,
-  buildReservationPayload,
+  countReservedPorts,
 } from "../../services/reservation-service";
 
 jest.mock("express-validator", () => ({ validationResult: jest.fn() }));
 
 jest.mock("../../models/station", () => {
-  const M = jest.fn() as jest.Mock & { findById: jest.Mock };
-  M.findById = jest.fn();
-  return { __esModule: true, default: M };
-});
-jest.mock("../../models/vehicle", () => {
   const M = jest.fn() as jest.Mock & { findById: jest.Mock };
   M.findById = jest.fn();
   return { __esModule: true, default: M };
@@ -39,8 +31,7 @@ jest.mock("../../models/reservation", () => {
 jest.mock("../../services/reservation-service", () => ({
   validateReservationWindow: jest.fn(),
   getConnectorPorts: jest.fn(),
-  countOverlappingReservations: jest.fn(),
-  userHasOverlappingReservation: jest.fn(),
+  countReservedPorts: jest.fn(),
   buildReservationPayload: jest.fn((r: any) => ({
     id: r?._id ?? r?.id ?? null,
     shaped: true,
@@ -48,7 +39,6 @@ jest.mock("../../services/reservation-service", () => ({
 }));
 
 const StationMock = Station as unknown as jest.Mock & { findById: jest.Mock };
-const VehicleMock = Vehicle as unknown as jest.Mock & { findById: jest.Mock };
 const ReservationMock = Reservation as unknown as jest.Mock & {
   find: jest.Mock;
   findById: jest.Mock;
@@ -56,8 +46,7 @@ const ReservationMock = Reservation as unknown as jest.Mock & {
 const validationResultMock = validationResult as unknown as jest.Mock;
 const validateWindowMock = validateReservationWindow as jest.Mock;
 const getPortsMock = getConnectorPorts as jest.Mock;
-const countOverlapMock = countOverlappingReservations as jest.Mock;
-const userOverlapMock = userHasOverlappingReservation as jest.Mock;
+const reservedMock = countReservedPorts as jest.Mock;
 
 type MockResponse = { status: jest.Mock; json: jest.Mock };
 const buildRes = (): MockResponse => ({
@@ -66,7 +55,6 @@ const buildRes = (): MockResponse => ({
 });
 
 const VALID_STATION = "507f1f77bcf86cd799439011";
-const VALID_VEHICLE = "507f1f77bcf86cd799439012";
 const VALID_RES = "507f1f77bcf86cd799439013";
 
 const lean = (resolved: unknown) => ({
@@ -75,6 +63,7 @@ const lean = (resolved: unknown) => ({
 const findListChain = (resolved: unknown) => {
   const q: any = {};
   q.sort = jest.fn(() => q);
+  q.limit = jest.fn(() => q);
   q.populate = jest.fn(() => q);
   q.lean = jest.fn(() => Promise.resolve(resolved));
   return q;
@@ -85,22 +74,22 @@ const findByIdChain = (resolved: unknown) => {
   q.lean = jest.fn(() => Promise.resolve(resolved));
   return q;
 };
-const reservationInstance = () => ({
-  save: jest.fn().mockResolvedValue(undefined),
-  populate: jest.fn().mockResolvedValue(undefined),
-  toObject: jest.fn().mockReturnValue({ _id: "res-new" }),
-});
+const populated = (resolved: unknown) => {
+  const q: any = Promise.resolve(resolved);
+  q.populate = jest.fn(() => q);
+  return q;
+};
 
 beforeEach(() => {
   jest.clearAllMocks();
   validationResultMock.mockReturnValue({ isEmpty: () => true });
   validateWindowMock.mockReturnValue(null);
   getPortsMock.mockReturnValue(2);
-  countOverlapMock.mockResolvedValue(0);
-  userOverlapMock.mockResolvedValue(false);
+  reservedMock.mockResolvedValue(0);
   StationMock.findById.mockReturnValue(lean({ _id: VALID_STATION, connectors: [] }));
 });
 
+// What happens after these checks is in __dbtests__/reserve.test.ts.
 describe("createReservation", () => {
   const baseReq = () => ({
     user: { id: "u1" },
@@ -143,72 +132,6 @@ describe("createReservation", () => {
     await createReservation(baseReq() as any, buildRes() as any, next);
     expect(next.mock.calls[0][0].code).toBe(422);
     expect(next.mock.calls[0][0].message).toMatch(/too short/);
-  });
-
-  it("404 when the station does not exist", async () => {
-    StationMock.findById.mockReturnValue(lean(null));
-    const next = jest.fn();
-    await createReservation(baseReq() as any, buildRes() as any, next);
-    expect(next.mock.calls[0][0].code).toBe(404);
-  });
-
-  it("422 when the station lacks the connector type", async () => {
-    getPortsMock.mockReturnValue(null);
-    const next = jest.fn();
-    await createReservation(baseReq() as any, buildRes() as any, next);
-    expect(next.mock.calls[0][0].code).toBe(422);
-  });
-
-  it("404 when a supplied vehicle does not exist", async () => {
-    VehicleMock.findById.mockReturnValue(lean(null));
-    const next = jest.fn();
-    await createReservation(
-      { ...baseReq(), body: { ...baseReq().body, vehicleId: VALID_VEHICLE } } as any,
-      buildRes() as any,
-      next
-    );
-    expect(next.mock.calls[0][0].code).toBe(404);
-  });
-
-  it("403 when the supplied vehicle is not owned by the caller", async () => {
-    VehicleMock.findById.mockReturnValue(lean({ _id: VALID_VEHICLE, owner: "someone-else" }));
-    const next = jest.fn();
-    await createReservation(
-      { ...baseReq(), body: { ...baseReq().body, vehicleId: VALID_VEHICLE } } as any,
-      buildRes() as any,
-      next
-    );
-    expect(next.mock.calls[0][0].code).toBe(403);
-  });
-
-  it("409 when the user already has an overlapping reservation", async () => {
-    userOverlapMock.mockResolvedValue(true);
-    const next = jest.fn();
-    await createReservation(baseReq() as any, buildRes() as any, next);
-    expect(next.mock.calls[0][0].code).toBe(409);
-  });
-
-  it("409 when no ports are available for the window", async () => {
-    getPortsMock.mockReturnValue(2);
-    countOverlapMock.mockResolvedValue(2);
-    const next = jest.fn();
-    await createReservation(baseReq() as any, buildRes() as any, next);
-    expect(next.mock.calls[0][0].code).toBe(409);
-  });
-
-  it("201 on success, saving and returning the reservation", async () => {
-    const instance = reservationInstance();
-    ReservationMock.mockImplementation(() => instance);
-    const res = buildRes();
-    const next = jest.fn();
-
-    await createReservation(baseReq() as any, res as any, next);
-
-    expect(instance.save).toHaveBeenCalled();
-    expect(instance.populate).toHaveBeenCalled();
-    expect(res.status).toHaveBeenCalledWith(201);
-    expect(res.json.mock.calls[0][0].reservation).toEqual({ id: "res-new", shaped: true });
-    expect(next).not.toHaveBeenCalled();
   });
 });
 
@@ -292,14 +215,14 @@ describe("cancelReservation", () => {
   };
 
   it("404 when not found", async () => {
-    ReservationMock.findById.mockResolvedValue(null);
+    ReservationMock.findById.mockReturnValue(populated(null));
     const next = jest.fn();
     await cancelReservation({ user: { id: "u1" }, params: { reservationId: VALID_RES } } as any, buildRes() as any, next);
     expect(next.mock.calls[0][0].code).toBe(404);
   });
 
   it("403 when the caller is not owner/admin", async () => {
-    ReservationMock.findById.mockResolvedValue(hydrated({ user: "other" }));
+    ReservationMock.findById.mockReturnValue(populated(hydrated({ user: "other" })));
     const next = jest.fn();
     await cancelReservation({ user: { id: "u1" }, params: { reservationId: VALID_RES } } as any, buildRes() as any, next);
     expect(next.mock.calls[0][0].code).toBe(403);
@@ -307,7 +230,7 @@ describe("cancelReservation", () => {
 
   it("cancels an active reservation owned by the caller", async () => {
     const doc = hydrated();
-    ReservationMock.findById.mockResolvedValue(doc);
+    ReservationMock.findById.mockReturnValue(populated(doc));
     const res = buildRes();
     const next = jest.fn();
     await cancelReservation({ user: { id: "u1" }, params: { reservationId: VALID_RES } } as any, res as any, next);
@@ -318,7 +241,7 @@ describe("cancelReservation", () => {
 
   it("is idempotent for an already-cancelled reservation (no save)", async () => {
     const doc = hydrated({ status: "CANCELLED" });
-    ReservationMock.findById.mockResolvedValue(doc);
+    ReservationMock.findById.mockReturnValue(populated(doc));
     const res = buildRes();
     const next = jest.fn();
     await cancelReservation({ user: { id: "u1" }, params: { reservationId: VALID_RES } } as any, res as any, next);
@@ -328,7 +251,7 @@ describe("cancelReservation", () => {
 
   it("lets an admin cancel another user's reservation", async () => {
     const doc = hydrated({ user: "other" });
-    ReservationMock.findById.mockResolvedValue(doc);
+    ReservationMock.findById.mockReturnValue(populated(doc));
     const res = buildRes();
     const next = jest.fn();
     await cancelReservation({ user: { id: "admin1", role: "admin" }, params: { reservationId: VALID_RES } } as any, res as any, next);
@@ -373,7 +296,7 @@ describe("getAvailability", () => {
 
   it("reports ports, reserved and available", async () => {
     getPortsMock.mockReturnValue(3);
-    countOverlapMock.mockResolvedValue(1);
+    reservedMock.mockResolvedValue(1);
     const res = buildRes();
     const next = jest.fn();
     await getAvailability(baseReq() as any, res as any, next);

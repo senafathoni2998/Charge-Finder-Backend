@@ -1,4 +1,4 @@
-import type { ClientSession } from "mongoose";
+import { Types, type ClientSession } from "mongoose";
 
 import ChargingHistory from "../models/charging-history";
 
@@ -96,9 +96,10 @@ const resolveChargingSpeed = (value: unknown) => {
   return null;
 };
 
-const normalizeKwh = (value: unknown) => {
+/** A size or a price. */
+const normalizeQuantity = (value: unknown) => {
   if (typeof value !== "number" || !Number.isFinite(value)) {
-    return null;
+    return undefined;
   }
 
   return Math.max(0, value);
@@ -164,6 +165,13 @@ export const recordChargingHistory = async ({
     return null;
   }
 
+  // Looked up instead of letting the unique index refuse it: inside a transaction a
+  // refused write cancels everything else as well.
+  const existing = await ChargingHistory.exists({ ticketId }).session(session ?? null);
+  if (existing) {
+    return null;
+  }
+
   const historyEntry = new ChargingHistory({
     user: userId,
     ticketId,
@@ -175,7 +183,11 @@ export const recordChargingHistory = async ({
     vehicleName: typeof vehicleInfo?.name === "string" ? vehicleInfo.name : undefined,
     connectorType: resolveConnectorType(ticketSnapshot.connectorType),
     chargingSpeed: resolveChargingSpeed(ticketSnapshot.chargingSpeed),
-    ticketKwh: normalizeKwh(ticketSnapshot.ticketKwh) ?? undefined,
+    ticketKwh: normalizeQuantity(ticketSnapshot.ticketKwh),
+    deliveredKwh: normalizeQuantity(ticketSnapshot.deliveredKwh),
+    amountIdr: normalizeQuantity(ticketSnapshot.amountIdr),
+    pricePerKwhIdr: normalizeQuantity(ticketSnapshot.pricePerKwhIdr),
+    serviceFeeIdr: normalizeQuantity(ticketSnapshot.serviceFeeIdr),
     startedAt: startedAt ?? undefined,
     endedAt: endedAtDate,
     outcome,
@@ -188,15 +200,7 @@ export const recordChargingHistory = async ({
       normalizeDurationMs(ticketSnapshot.chargingDurationMs) ?? undefined,
   });
 
-  try {
-    await historyEntry.save(session ? { session } : undefined);
-  } catch (err) {
-    const error = err as { code?: number };
-    if (error?.code === 11000) {
-      return null;
-    }
-    throw err;
-  }
+  await historyEntry.save(session ? { session } : undefined);
 
   return historyEntry.toObject({ getters: true });
 };
@@ -217,4 +221,45 @@ export const fetchChargingHistoryForUser = async (
   )
     .sort({ endedAt: -1 })
     .lean();
+};
+
+const MAX_LISTED = 100;
+
+/** The latest hundred sessions that ended in this time, and what all of them come to. */
+export const fetchChargingHistoryBetween = async (
+  userId: string,
+  from: Date,
+  to: Date
+) => {
+  const theirs = {
+    user: new Types.ObjectId(userId),
+    endedAt: { $gte: from, $lt: to },
+  };
+
+  const [history, [total]] = await Promise.all([
+    ChargingHistory.find(theirs, { __v: 0 })
+      .sort({ endedAt: -1 })
+      .limit(MAX_LISTED)
+      .lean(),
+    ChargingHistory.aggregate([
+      { $match: theirs },
+      {
+        $group: {
+          _id: null,
+          sessions: { $sum: 1 },
+          deliveredKwh: { $sum: "$deliveredKwh" },
+          amountIdr: { $sum: "$amountIdr" },
+          unpriced: { $sum: { $cond: [{ $isNumber: "$amountIdr" }, 0, 1] } },
+        },
+      },
+      // 0.1 + 0.2 is 0.30000000000000004.
+      { $set: { deliveredKwh: { $round: ["$deliveredKwh", 1] } } },
+      { $unset: "_id" },
+    ]),
+  ]);
+
+  return {
+    history,
+    total: total ?? { sessions: 0, deliveredKwh: 0, amountIdr: 0, unpriced: 0 },
+  };
 };

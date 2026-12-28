@@ -1,26 +1,26 @@
-import fs from "fs";
 import { Request, Response, NextFunction } from "express";
 import { validationResult } from "express-validator";
+import mongoose, { type ClientSession } from "mongoose";
 
-import HttpError from "../../models/http-error";
+import HttpError, { toHttpError } from "../../models/http-error";
+import ChargingTicket from "../../models/charging-ticket";
+import Reservation from "../../models/reservation";
 import Station, { toGeoPoint } from "../../models/station";
+import { possibleFreePorts } from "../../services/free-ports";
 import { invalidateStation } from "../../services/station-cache";
+import { isDuplicateKeyError } from "../../utils/duplicate-key";
 import {
   deletePublicImageFile,
   getPublicImagePathFromFile,
 } from "../../utils/image-paths";
 
-// multer writes the uploaded feature image to disk BEFORE validators/controllers
-// run. On any path that returns without persisting it (validation failure, missing
-// station, DB error), delete the orphaned file so failed uploads don't accumulate.
-const cleanupUploadedFile = async (file?: Express.Multer.File) => {
-  if (!file?.path) return;
-  try {
-    await fs.promises.unlink(file.path);
-  } catch {
-    // Best-effort — a leftover temp file must not turn one failure into another.
-  }
-};
+const saveError = (err: unknown, failure: string) =>
+  isDuplicateKeyError(err)
+    ? new HttpError(
+        "There is a station with this name at this address already.",
+        409
+      )
+    : toHttpError(err, failure);
 
 /**
  * Creates a new charging station
@@ -33,7 +33,6 @@ const cleanupUploadedFile = async (file?: Express.Multer.File) => {
 const addStation = async (req: Request, res: Response, next: NextFunction) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
-    await cleanupUploadedFile(req.file);
     return next(
       new HttpError("Invalid inputs passed, please check your data.", 422)
     );
@@ -74,16 +73,109 @@ const addStation = async (req: Request, res: Response, next: NextFunction) => {
   try {
     await newStation.save();
   } catch (err) {
-    await cleanupUploadedFile(req.file);
-    return next(
-      new HttpError("Creating station failed, please try again.", 500)
-    );
+    return next(saveError(err, "Creating station failed, please try again."));
   }
 
   res.status(201).json({
     message: "New station added successfully!",
     station: newStation.toObject({ getters: true }),
   });
+};
+
+/** Changes what the request names, and answers the station with the photo it had. */
+const changeStation = async (req: Request, session: ClientSession) => {
+  const {
+    stationId,
+    name,
+    lat,
+    lng,
+    address,
+    connectors,
+    status,
+    lastUpdatedISO,
+    photos,
+    pricing,
+    amenities,
+    notes,
+    removeFeaturedImage,
+  } = req.body;
+
+  const station = await Station.findById(stationId).session(session);
+  if (!station) {
+    throw new HttpError("Station not found.", 404);
+  }
+
+  const previousImagePath = station.featuredImage;
+  if (req.file) {
+    station.featuredImage = getPublicImagePathFromFile(req.file);
+  } else if (removeFeaturedImage === true) {
+    station.featuredImage = null;
+  }
+
+  if (typeof name === "string") {
+    station.name = name;
+  }
+
+  if (lat !== undefined) {
+    station.lat = lat;
+  }
+
+  if (lng !== undefined) {
+    station.lng = lng;
+  }
+
+  // The search finds a station by this copy of its place. Always, so that saving a
+  // station that lost it brings it back.
+  station.set("location", toGeoPoint(station.lat, station.lng));
+
+  if (typeof address === "string") {
+    station.address = address;
+  }
+
+  // People plug in and leave while the form is open, so the free ports in it can be
+  // more than there are. Fewer is allowed: that is how a broken port is closed.
+  if (Array.isArray(connectors)) {
+    const free = await possibleFreePorts(station._id, connectors, session);
+    station.set(
+      "connectors",
+      connectors.map((row, i) => ({ ...row, availablePorts: free[i] }))
+    );
+  }
+
+  if (status === "AVAILABLE" || status === "BUSY" || status === "OFFLINE") {
+    if (station.status === "OFFLINE" && status !== "OFFLINE") {
+      station.reopenedAt = new Date();
+      station.reportedBroken = false;
+    }
+    station.status = status;
+  }
+
+  if (typeof lastUpdatedISO === "string") {
+    station.lastUpdatedISO = lastUpdatedISO;
+  }
+
+  if (Array.isArray(photos)) {
+    station.set("photos", photos);
+  }
+
+  // A price that is left out stays, and null takes it away.
+  if (pricing) {
+    const merged = { ...station.toObject().pricing, ...pricing };
+    station.pricing = Object.fromEntries(
+      Object.entries(merged).filter(([, price]) => price !== null)
+    ) as typeof merged;
+  }
+
+  if (Array.isArray(amenities)) {
+    station.amenities = amenities;
+  }
+
+  if (typeof notes === "string") {
+    station.notes = notes;
+  }
+
+  await station.save({ session });
+  return { station, previousImagePath };
 };
 
 /**
@@ -102,129 +194,26 @@ const updateStation = async (
 ) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
-    await cleanupUploadedFile(req.file);
     return next(
       new HttpError("Invalid inputs passed, please check your data.", 422)
     );
   }
 
-  const {
-    stationId,
-    name,
-    lat,
-    lng,
-    address,
-    connectors,
-    status,
-    lastUpdatedISO,
-    photos,
-    pricing,
-    amenities,
-    notes,
-    removeFeaturedImage,
-  } = req.body;
-
-  let station;
+  let changed: Awaited<ReturnType<typeof changeStation>>;
   try {
-    station = await Station.findById(stationId);
-  } catch (err) {
-    await cleanupUploadedFile(req.file);
-    return next(
-      new HttpError("Updating station failed, please try again.", 500)
+    changed = await mongoose.connection.transaction((session) =>
+      changeStation(req, session)
     );
-  }
-
-  if (!station) {
-    await cleanupUploadedFile(req.file);
-    return next(new HttpError("Station not found.", 404));
-  }
-
-  // Feature image: a new upload replaces the current one; an explicit
-  // removeFeaturedImage flag clears it. In both cases the previous file is
-  // deleted from disk after the save succeeds (mirrors the profile-image flow).
-  const previousImagePath = station.featuredImage;
-  let imageReplacedOrRemoved = false;
-  if (req.file) {
-    station.featuredImage = getPublicImagePathFromFile(req.file);
-    imageReplacedOrRemoved = true;
-  } else if (removeFeaturedImage === true) {
-    station.featuredImage = null;
-    imageReplacedOrRemoved = true;
-  }
-
-  if (typeof name === "string") {
-    station.name = name;
-  }
-
-  if (lat !== undefined) {
-    station.lat = lat;
-  }
-
-  if (lng !== undefined) {
-    station.lng = lng;
-  }
-
-  // Keep the GeoJSON location in sync whenever coordinates change.
-  if (lat !== undefined || lng !== undefined) {
-    station.set("location", toGeoPoint(station.lat, station.lng));
-  }
-
-  if (typeof address === "string") {
-    station.address = address;
-  }
-
-  if (Array.isArray(connectors)) {
-    station.set("connectors", connectors);
-  }
-
-  if (status === "AVAILABLE" || status === "BUSY" || status === "OFFLINE") {
-    station.status = status;
-  }
-
-  if (typeof lastUpdatedISO === "string") {
-    station.lastUpdatedISO = lastUpdatedISO;
-  }
-
-  if (Array.isArray(photos)) {
-    station.set("photos", photos);
-  }
-
-  if (pricing !== undefined) {
-    station.pricing = pricing;
-  }
-
-  if (Array.isArray(amenities)) {
-    station.amenities = amenities;
-  }
-
-  if (typeof notes === "string") {
-    station.notes = notes;
-  }
-
-  try {
-    await station.save();
   } catch (err) {
-    await cleanupUploadedFile(req.file);
-    return next(
-      new HttpError("Updating station failed, please try again.", 500)
-    );
+    return next(saveError(err, "Updating station failed, please try again."));
   }
 
-  // Best-effort cleanup of the replaced/removed image. A failure here must not
-  // fail the request — the station was already updated successfully.
-  if (
-    imageReplacedOrRemoved &&
-    previousImagePath &&
-    previousImagePath !== station.featuredImage
-  ) {
-    try {
-      await deletePublicImageFile(previousImagePath);
-    } catch (err) {
-      // Ignore — orphaned files are harmless and not worth a 500 here.
-    }
+  const { station, previousImagePath } = changed;
+  if (previousImagePath && previousImagePath !== station.featuredImage) {
+    await deletePublicImageFile(previousImagePath);
   }
 
-  await invalidateStation(stationId);
+  await invalidateStation(station.id);
 
   res.status(200).json({
     message: "Station updated successfully!",
@@ -236,10 +225,12 @@ const updateStation = async (
  * Deletes a charging station from the network
  * 
  * @purpose Admin endpoint to remove a station from the system
- * @validates Checks station exists before deletion
+ * @validates The station exists, and nobody is charging there
+ * @behavior Cancels the reservations that are not over yet
  * @body stationId
  * @returns JSON response confirming deletion
- * @warning This does not cascade delete related charging tickets - handle with care
+ * @warning Tickets that were bought but not used stay behind without a station. Once
+ *   people really pay for them, they need their money back.
  */
 const deleteStation = async (
   req: Request,
@@ -271,20 +262,37 @@ const deleteStation = async (
   const featuredImagePath = station.featuredImage;
 
   try {
-    await station.deleteOne();
+    // In one step with the check. Starting to charge writes to the station as well, so
+    // when both happen at once, one of them starts over and sees what the other did.
+    await mongoose.connection.transaction(async (session) => {
+      const inUse = await ChargingTicket.exists({
+        station: stationId,
+        chargingStatus: "IN_PROGRESS",
+      }).session(session);
+      if (inUse) {
+        throw new HttpError(
+          "Somebody is charging at this station. Take it offline, and delete it when they are done.",
+          409
+        );
+      }
+      await Station.deleteOne({ _id: stationId }, { session });
+      await Reservation.updateMany(
+        { station: stationId },
+        { stationName: station.name },
+        { session }
+      );
+      await Reservation.updateMany(
+        { station: stationId, status: "ACTIVE", endTime: { $gt: new Date() } },
+        { status: "CANCELLED" },
+        { session }
+      );
+    });
   } catch (err) {
-    return next(
-      new HttpError("Deleting station failed, please try again.", 500)
-    );
+    return next(toHttpError(err, "Deleting station failed, please try again."));
   }
 
-  // Best-effort removal of the station's feature image from disk.
   if (featuredImagePath) {
-    try {
-      await deletePublicImageFile(featuredImagePath);
-    } catch (err) {
-      // Ignore — a leftover file must not fail an otherwise-successful delete.
-    }
+    await deletePublicImageFile(featuredImagePath);
   }
 
   await invalidateStation(stationId);

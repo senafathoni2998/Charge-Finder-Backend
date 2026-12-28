@@ -10,12 +10,7 @@ import {
   deletePublicImageFile,
 } from "../image-paths";
 
-// Mock fs promises
-jest.mock("fs", () => ({
-  promises: {
-    unlink: jest.fn(),
-  },
-}));
+import { logger } from "../../logger";
 
 describe("utils/image-paths", () => {
   const SEP = path.sep;
@@ -82,22 +77,23 @@ describe("utils/image-paths", () => {
   });
 
   describe("deletePublicImageFile", () => {
+    const remove = jest.spyOn(fs, "rm");
+
     beforeEach(() => {
-      jest.clearAllMocks();
+      remove.mockReset().mockResolvedValue(undefined);
     });
+
+    afterAll(() => remove.mockRestore());
 
     it("deletes file if path is within public root", async () => {
       const imagePath = "uploads/images/2023/05/test.jpg";
       
-      // Spy on path.resolve to verify it's called
-      const resolveSpy = jest.spyOn(path, "resolve");
-      
       await deletePublicImageFile(imagePath);
       
-      expect(fs.unlink).toHaveBeenCalled();
+      expect(fs.rm).toHaveBeenCalled();
       // Verify correct path passed to unlink (resolved absolute path)
       const expectedPath = path.resolve(imagePath);
-      expect(fs.unlink).toHaveBeenCalledWith(expectedPath);
+      expect(fs.rm).toHaveBeenCalledWith(expectedPath, { force: true });
     });
 
     it("handles paths starting with slash", async () => {
@@ -105,9 +101,9 @@ describe("utils/image-paths", () => {
       
       await deletePublicImageFile(imagePath);
       
-      expect(fs.unlink).toHaveBeenCalled();
+      expect(fs.rm).toHaveBeenCalled();
       const expectedPath = path.resolve("uploads/images/2023/05/test.jpg");
-      expect(fs.unlink).toHaveBeenCalledWith(expectedPath);
+      expect(fs.rm).toHaveBeenCalledWith(expectedPath, { force: true });
     });
 
     it("handles paths with backslashes (Windows style)", async () => {
@@ -115,7 +111,7 @@ describe("utils/image-paths", () => {
       
       await deletePublicImageFile(imagePath);
       
-      expect(fs.unlink).toHaveBeenCalled();
+      expect(fs.rm).toHaveBeenCalled();
     });
 
     it("does nothing if path is not in public root", async () => {
@@ -123,7 +119,7 @@ describe("utils/image-paths", () => {
       
       await deletePublicImageFile(imagePath);
       
-      expect(fs.unlink).not.toHaveBeenCalled();
+      expect(fs.rm).not.toHaveBeenCalled();
     });
 
     it("does nothing if path attempts traversal out of public root", async () => {
@@ -134,14 +130,21 @@ describe("utils/image-paths", () => {
       
       await deletePublicImageFile(imagePath);
       
-      expect(fs.unlink).not.toHaveBeenCalled();
+      expect(fs.rm).not.toHaveBeenCalled();
     });
     
-    it("propagates fs errors", async () => {
-      const imagePath = "uploads/images/test.jpg";
-      (fs.unlink as jest.Mock).mockRejectedValue(new Error("File not found"));
-      
-      await expect(deletePublicImageFile(imagePath)).rejects.toThrow("File not found");
+    // What it belonged to has been changed by then, so this is no reason to fail.
+    it("only says so in the log when it cannot be deleted", async () => {
+      const error = jest.spyOn(logger, "error").mockImplementation(() => {});
+      remove.mockRejectedValue(new Error("EACCES"));
+
+      await deletePublicImageFile("uploads/images/test.jpg");
+
+      expect(error).toHaveBeenCalledWith(
+        expect.objectContaining({ err: expect.any(Error) }),
+        expect.any(String),
+      );
+      error.mockRestore();
     });
   });
 });

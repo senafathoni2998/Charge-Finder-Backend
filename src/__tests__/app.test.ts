@@ -1,0 +1,190 @@
+import http from "http";
+import type { AddressInfo } from "net";
+import type { NextFunction, Request, Response } from "express";
+import mongoose from "mongoose";
+
+// app.ts connects, seeds and listens as soon as it is loaded. Everything that would
+// leave this process is replaced, the .env file first of all: that one names a real
+// database. What is left, and tested here, is how the pieces are put together.
+jest.mock("dotenv", () => ({ __esModule: true, default: { config: jest.fn() } }));
+jest.mock("../utils/mongo-uri", () => ({ buildMongoUri: () => "mongodb://nowhere.test" }));
+jest.mock("../session/redis", () => ({
+  connectRedis: async () => {},
+  disconnectRedis: jest.fn(),
+  redisReady: () => true,
+  limiterClient: { isReady: false },
+}));
+jest.mock("../session/session", () => ({
+  __esModule: true,
+  default: (req: Request, _res: Response, next: NextFunction) => {
+    const id = req.get("x-signed-in-as");
+    (req as { session?: unknown }).session = id ? { user: { id } } : {};
+    next();
+  },
+}));
+jest.mock("../services/account-session", () => ({
+  checkAccount: async (session?: { user?: { id: string } }) =>
+    session?.user
+      ? { ok: true, user: { ...session.user, role: "admin" } }
+      : { ok: false, status: 401, message: "Unauthorized" },
+}));
+jest.mock("../middleware/fileUpload", () => ({
+  fileUpload: {
+    single: () => (_req: Request, _res: Response, next: NextFunction) => next(),
+  },
+}));
+jest.mock("../startup/ensure-admin", () => ({ ensureAdminUser: jest.fn() }));
+jest.mock("../startup/ensure-stations", () => ({ ensureStationsSeeded: jest.fn() }));
+jest.mock("../startup/ensure-demo-data", () => ({ ensureDemoData: jest.fn() }));
+jest.mock("../startup/charging-sweep", () => ({
+  sweepCharging: jest.fn(),
+}));
+jest.mock("../services/station-check-in-service", () => ({
+  refreshStaleTrust: jest.fn(),
+}));
+jest.mock("../services/vehicle-battery-service", () => ({
+  ensureVehicleBatteryDefaults: jest.fn(),
+}));
+
+// The handlers only say that they were reached, and by whom.
+const mockReached = (req: Request, res: Response) =>
+  res.json({ reached: true, user: req.user?.id ?? null, from: req.ip });
+const mockHandlers = () =>
+  new Proxy({}, { get: () => (req: Request, res: Response) => mockReached(req, res) });
+jest.mock("../controllers/admin-controllers", () => mockHandlers());
+jest.mock("../controllers/auth-controllers", () => mockHandlers());
+jest.mock("../controllers/profile-controllers", () => mockHandlers());
+jest.mock("../controllers/reservation-controllers", () => mockHandlers());
+jest.mock("../controllers/station-controllers", () => mockHandlers());
+jest.mock("../controllers/trip-controllers", () => mockHandlers());
+jest.mock("../controllers/vehicle-controllers", () => mockHandlers());
+
+import { sweepCharging } from "../startup/charging-sweep";
+import { refreshStaleTrust } from "../services/station-check-in-service";
+
+const APP = "http://localhost:5173";
+const everyFiveMinutes = jest.fn();
+let server: http.Server;
+
+beforeAll(async () => {
+  const createServer = http.createServer;
+  const started = new Promise<void>((resolve) => {
+    jest.spyOn(http, "createServer").mockImplementation(((app: http.RequestListener) => {
+      server = createServer(app);
+      const listen = server.listen.bind(server);
+      // Any free port, instead of the one the real server uses.
+      server.listen = ((_port: number, ready: () => void) =>
+        listen(0, "127.0.0.1", () => {
+          ready();
+          resolve();
+        })) as never;
+      return server;
+    }) as never);
+  });
+  jest.spyOn(mongoose, "connect").mockResolvedValue(mongoose);
+  jest.spyOn(process, "on").mockReturnThis();
+  const timer = jest.spyOn(global, "setInterval").mockImplementation(((
+    round: () => void,
+    ms: number,
+  ) => {
+    if (ms === 5 * 60 * 1000) everyFiveMinutes.mockImplementation(round);
+    return { unref: jest.fn() };
+  }) as never);
+
+  process.env.TRUST_PROXY_HOPS = "2";
+  require("../app");
+  await started;
+  timer.mockRestore();
+});
+
+afterAll(async () => {
+  // A request that never got an answer would keep the whole run waiting.
+  server.closeAllConnections();
+  await new Promise((resolve) => server.close(resolve));
+  jest.restoreAllMocks();
+});
+
+const ask = async (method: string, path: string, headers: Record<string, string>) => {
+  const { port } = server.address() as AddressInfo;
+  const response = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers });
+  return { status: response.status, body: await response.json() };
+};
+
+// The check on its own has its own tests. This is about whether anything gets past it.
+describe("a change asked for by another website", () => {
+  it.each([
+    ["POST", "/api/auth/login"],
+    ["POST", "/api/auth/signup"],
+    ["POST", "/api/auth/admin/signup"],
+    ["POST", "/api/auth/logout"],
+    ["POST", "/api/admin/users"],
+    ["PATCH", "/api/profile/update-password"],
+    ["DELETE", "/api/vehicles/delete-vehicle"],
+    ["POST", "/api/stations/start-charging"],
+    ["POST", "/api/reservations"],
+    ["POST", "/api/trips"],
+  ])("is refused on %s %s, whoever is signed in", async (method, path) => {
+    const { status, body } = await ask(method, path, {
+      origin: "https://evil.test",
+      "x-signed-in-as": "u1",
+    });
+
+    expect({ status, body }).toEqual({
+      status: 403,
+      body: { message: "Origin not allowed" },
+    });
+  });
+
+  it("does not stand in the way of the app itself", async () => {
+    expect(
+      await ask("POST", "/api/auth/logout", { origin: APP, "x-signed-in-as": "u1" }),
+    ).toMatchObject({ status: 200, body: { reached: true } });
+  });
+});
+
+describe("the public station pages", () => {
+  it.each(["/api/stations", "/api/stations/507f1f77bcf86cd799439011"])(
+    "%s knows who is signed in, and serves everybody else as a guest",
+    async (path) => {
+      expect((await ask("GET", path, { "x-signed-in-as": "u1" })).body.user).toBe("u1");
+      expect(await ask("GET", path, {})).toMatchObject({
+        status: 200,
+        body: { user: null },
+      });
+    },
+  );
+
+  it.each(["availability", "reviews", "check-ins"])(
+    "/api/stations/:stationId/%s needs no account",
+    async (part) => {
+      expect(
+        await ask("GET", `/api/stations/507f1f77bcf86cd799439011/${part}`, {}),
+      ).toMatchObject({ status: 200, body: { reached: true } });
+    },
+  );
+});
+
+// Every proxy adds the address it was called from. Believing one too few makes all
+// visitors look like the last proxy, so that they share one allowance. Believing one too
+// many believes whatever the visitor wrote.
+describe("behind as many proxies as it was told about", () => {
+  it("knows where a visitor comes from", async () => {
+    const forwarded = "203.0.113.99, 198.51.100.7, 10.0.0.2";
+
+    expect(await ask("GET", "/api/stations", { "x-forwarded-for": forwarded })).toMatchObject({
+      body: { from: "198.51.100.7" },
+    });
+  });
+});
+
+describe("every five minutes", () => {
+  it("looks for stranded charges and for scores that are out of date", () => {
+    (sweepCharging as jest.Mock).mockClear();
+    (refreshStaleTrust as jest.Mock).mockClear();
+
+    everyFiveMinutes();
+
+    expect(sweepCharging).toHaveBeenCalledTimes(1);
+    expect(refreshStaleTrust).toHaveBeenCalledTimes(1);
+  });
+});

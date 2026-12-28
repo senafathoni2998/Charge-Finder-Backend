@@ -3,65 +3,17 @@ import { validationResult } from "express-validator";
 import mongoose from "mongoose";
 
 import HttpError from "../../models/http-error";
-import Station, { toGeoPoint } from "../../models/station";
+import Station, {
+  CONNECTOR_TYPES,
+  type ConnectorType,
+} from "../../models/station";
 import ChargingTicket from "../../models/charging-ticket";
+import { findNearbyStations } from "../../services/nearby-stations";
 import {
   getCachedJson,
   setCachedJson,
   stationByIdKey,
-  stationGeoKey,
 } from "../../services/station-cache";
-import { config } from "../../config";
-
-// First-time UX: when a user has no station near them AND demo data is enabled
-// (config.enableDemoData — ON in demo/dev, OFF in production), seed one station per
-// status near them so every status state is visible. Gated so this never writes on
-// a GET at production scale.
-const DEMO_STATUSES = ["AVAILABLE", "BUSY", "OFFLINE"] as const;
-const DEMO_NAMES = ["Fast Charge Hub", "EV Power Station", "Quick Charge Point"];
-
-const toRadians = (deg: number) => (deg * Math.PI) / 180;
-
-// A random coordinate within radiusKm of a center (uniform over the disc).
-const randomDemoCoordinate = (lat: number, lng: number, radiusKm: number) => {
-  const radiusDeg = radiusKm / 111;
-  const angle = Math.random() * 2 * Math.PI;
-  const distance = Math.sqrt(Math.random()) * radiusDeg;
-  return {
-    lat: lat + distance * Math.cos(angle),
-    lng: lng + (distance * Math.sin(angle)) / Math.cos(toRadians(lat)),
-  };
-};
-
-// Builds exactly one demo station per status (AVAILABLE/BUSY/OFFLINE) near a center.
-const buildDemoStations = (centerLat: number, centerLng: number) =>
-  DEMO_STATUSES.map((status, i) => {
-    const { lat, lng } = randomDemoCoordinate(centerLat, centerLng, 12);
-    const availablePorts = status === "AVAILABLE" ? 2 : 0;
-    return {
-      name: `${DEMO_NAMES[i]} (Demo · ${status})`,
-      lat,
-      lng,
-      location: toGeoPoint(lat, lng),
-      address: `Demo location ${i + 1}`,
-      status,
-      connectors: [
-        { type: "CCS2", powerKW: 50, ports: 2, availablePorts },
-        { type: "Type2", powerKW: 22, ports: 2, availablePorts },
-      ],
-      pricing: { currency: "IDR", perKwh: 2700 },
-      amenities: ["Restroom", "Wi-Fi"],
-      photos: [
-        {
-          label: "Entrance",
-          gradient:
-            "linear-gradient(135deg, rgba(124,92,255,0.55), rgba(0,229,255,0.35))",
-        },
-      ],
-      notes: "Demo station — shown so you can see each station status.",
-      lastUpdatedISO: new Date().toISOString(),
-    };
-  });
 
 /**
  * Normalizes query parameter values (handles arrays)
@@ -85,6 +37,14 @@ const parseQueryNumber = (value: unknown) => {
 
   const parsed = Number(normalized);
   return Number.isFinite(parsed) ? parsed : null;
+};
+
+/** "CCS2,Type2" as a list. Empty when it was left out, null when it makes no sense. */
+const parseConnectorTypes = (value: unknown): ConnectorType[] | null => {
+  const text = normalizeQueryValue(value);
+  if (text === undefined || text === "") return [];
+  const types = String(text).split(",") as ConnectorType[];
+  return types.every((type) => CONNECTOR_TYPES.includes(type)) ? types : null;
 };
 
 /**
@@ -118,8 +78,7 @@ type StationPayload = Record<string, unknown> & {
   isChargingHere: boolean;
 };
 
-// Upper bounds on how many stations a single response may return.
-const DEFAULT_NEARBY_LIMIT = 300;
+// Upper bound on how many stations a response without a location may return.
 const DEFAULT_LIST_LIMIT = 500;
 
 // HTTP caching directives for the public station read endpoints. These let the
@@ -146,33 +105,6 @@ const setStationReadCacheHeaders = (
   );
 };
 
-// Shapes a station document from the $geoNear aggregation into the API payload:
-// renames _id -> id, derives distanceKm from the geo distance, sets isChargingHere,
-// and drops internal fields (__v, location).
-const shapeAggregatedStation = (
-  doc: Record<string, unknown>,
-  chargingStationIds: Set<string>,
-): StationPayload => {
-  const { _id, __v, location: _loc, distanceMeters, ...rest } = doc as Record<
-    string,
-    unknown
-  > & { distanceMeters?: number };
-  void __v;
-  void _loc;
-  const id =
-    _id != null ? String(_id) : typeof rest.id === "string" ? rest.id : "";
-  const distanceKm =
-    typeof distanceMeters === "number"
-      ? Math.round((distanceMeters / 1000) * 100) / 100
-      : undefined;
-  return {
-    ...rest,
-    id,
-    isChargingHere: id ? chargingStationIds.has(id) : false,
-    ...(distanceKm !== undefined ? { distanceKm } : {}),
-  };
-};
-
 /**
  * Retrieves list of charging stations with optional location filtering
  *
@@ -182,20 +114,22 @@ const shapeAggregatedStation = (
  * @query lat, lng (optional) - User coordinates for distance calculation
  * @query radiusKm (optional) - Maximum distance from user location
  * @query limit (optional) - Maximum number of stations to return
+ * @query connectorTypes (optional) - Only stations with one of these, such as CCS2,Type2.
+ *   Needs a location
  * @returns JSON response with array of stations, sorted by distance if location provided
- * @note Calculates distance using Haversine formula for accurate results
  */
 const getStations = async (
   req: Request & { user?: { id: string } },
   res: Response,
   next: NextFunction,
 ) => {
-  const sessionUserId = req.user?.id ?? req.session?.user?.id;
+  const sessionUserId = req.user?.id;
 
   const userLat = parseQueryNumber(req.query.lat);
   const userLng = parseQueryNumber(req.query.lng);
   const radiusKm = parseQueryNumber(req.query.radiusKm);
   const limit = parseQueryNumber(req.query.limit);
+  const connectorTypes = parseConnectorTypes(req.query.connectorTypes);
 
   if (
     (userLat !== null && userLng === null) ||
@@ -217,8 +151,12 @@ const getStations = async (
     return next(new HttpError("Invalid radiusKm value.", 422));
   }
 
-  if (limit !== null && limit <= 0) {
+  if (limit !== null && limit < 1) {
     return next(new HttpError("Invalid limit value.", 422));
+  }
+
+  if (!connectorTypes) {
+    return next(new HttpError("Invalid connectorTypes value.", 422));
   }
 
   const chargingStationIds = new Set<string>();
@@ -255,64 +193,28 @@ const getStations = async (
   let stationsPayload: StationPayload[];
 
   if (hasLocation) {
-    // DB-side proximity query using the 2dsphere index: only nearby stations are
-    // read and sorted by distance in the database — never the whole collection.
-    const maxResults =
-      limit !== null ? Math.floor(limit) : DEFAULT_NEARBY_LIMIT;
-    // The cached value is the raw geo result (no per-user data). The user-specific
-    // isChargingHere flag is applied by shapeAggregatedStation after the cache read.
-    const cacheKey = stationGeoKey(
-      userLat as number,
-      userLng as number,
-      radiusKm,
-      maxResults,
-    );
-    let nearbyDocs = await getCachedJson<Record<string, unknown>[]>(cacheKey);
-    if (!nearbyDocs) {
-      try {
-        const geoPipeline: mongoose.PipelineStage[] = [
-          {
-            $geoNear: {
-              near: {
-                type: "Point",
-                coordinates: [userLng as number, userLat as number],
-              },
-              distanceField: "distanceMeters",
-              spherical: true,
-              ...(radiusKm !== null ? { maxDistance: radiusKm * 1000 } : {}),
-            },
-          },
-          { $limit: maxResults },
-        ];
-        nearbyDocs = (await Station.aggregate(geoPipeline)) as Record<
-          string,
-          unknown
-        >[];
-        if (!nearbyDocs.length && config.enableDemoData) {
-          // First-time user with nothing nearby — seed one station per status near
-          // them, then re-run the geo query so they come back with distances. Only
-          // runs in demo mode, so this is never a write on a GET at scale.
-          await Station.insertMany(
-            buildDemoStations(userLat as number, userLng as number),
-          );
-          nearbyDocs = (await Station.aggregate(geoPipeline)) as Record<
-            string,
-            unknown
-          >[];
-        }
-        await setCachedJson(cacheKey, nearbyDocs);
-      } catch (err) {
-        return next(
-          new HttpError(
-            "Fetching stations failed, please try again later.",
-            500,
-          ),
-        );
-      }
+    let nearby;
+    try {
+      nearby = await findNearbyStations(
+        { lat: userLat, lng: userLng },
+        radiusKm,
+        limit,
+        connectorTypes,
+      );
+    } catch (err) {
+      return next(
+        new HttpError("Fetching stations failed, please try again later.", 500),
+      );
     }
-    stationsPayload = nearbyDocs.map((doc) =>
-      shapeAggregatedStation(doc, chargingStationIds),
-    );
+    stationsPayload = nearby.map(({ _id, distanceKm, ...station }) => {
+      const id = String(_id);
+      return {
+        ...station,
+        id,
+        distanceKm: Math.round(distanceKm * 100) / 100,
+        isChargingHere: chargingStationIds.has(id),
+      };
+    });
 
     // Always include stations where the user is actively charging, even if they
     // fall outside the search radius/limit.
@@ -382,7 +284,7 @@ const getStations = async (
  * @returns JSON response with station details and charging status
  */
 const getStationById = async (
-  req: Request & { user?: { id: string } },
+  req: Request<{ stationId: string }> & { user?: { id: string } },
   res: Response,
   next: NextFunction,
 ) => {
@@ -394,7 +296,7 @@ const getStationById = async (
   }
 
   const { stationId } = req.params;
-  const sessionUserId = req.user?.id ?? req.session?.user?.id;
+  const sessionUserId = req.user?.id;
 
   if (!mongoose.Types.ObjectId.isValid(stationId)) {
     return next(new HttpError("Invalid station id.", 422));
@@ -473,7 +375,7 @@ const getStationById = async (
  * @returns { availability: { stationId, status, lastUpdatedISO, connectors:[{type,powerKW,ports,availablePorts}] } }
  */
 const getStationAvailability = async (
-  req: Request,
+  req: Request<{ stationId: string }>,
   res: Response,
   next: NextFunction,
 ) => {

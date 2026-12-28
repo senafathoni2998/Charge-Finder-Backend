@@ -39,53 +39,39 @@ export const haversineKm = (a: LatLng, b: LatLng): number => {
   return 2 * EARTH_RADIUS_KM * Math.asin(Math.min(1, Math.sqrt(h)));
 };
 
-// Great-circle midpoint of two points (used to center the candidate-station query).
-export const midpoint = (a: LatLng, b: LatLng): LatLng => {
-  const lat1 = toRad(a.lat);
-  const lng1 = toRad(a.lng);
-  const lat2 = toRad(b.lat);
-  const dLng = toRad(b.lng - a.lng);
+/** A place as a point on a ball with a radius of 1. */
+export type SpherePoint = { x: number; y: number; z: number };
 
-  const bx = Math.cos(lat2) * Math.cos(dLng);
-  const by = Math.cos(lat2) * Math.sin(dLng);
-  const lat3 = Math.atan2(
-    Math.sin(lat1) + Math.sin(lat2),
-    Math.sqrt((Math.cos(lat1) + bx) ** 2 + by ** 2)
-  );
-  const lng3 = lng1 + Math.atan2(by, Math.cos(lat1) + bx);
-
+export const toSphere = ({ lat, lng }: LatLng): SpherePoint => {
+  const aroundAxis = Math.cos(toRad(lat));
   return {
-    lat: toDeg(lat3),
-    // normalise longitude back into [-180, 180]
-    lng: ((toDeg(lng3) + 540) % 360) - 180,
+    x: aroundAxis * Math.cos(toRad(lng)),
+    y: aroundAxis * Math.sin(toRad(lng)),
+    z: Math.sin(toRad(lat)),
   };
 };
 
-// Local equirectangular projection of `p` onto a plane centred at `origin`, in km.
-// Good for the short offsets involved in corridor math (tens of km).
-const projectKm = (origin: LatLng, p: LatLng) => ({
-  x:
-    toRad(p.lng - origin.lng) *
-    Math.cos(toRad((origin.lat + p.lat) / 2)) *
-    EARTH_RADIUS_KM,
-  y: toRad(p.lat - origin.lat) * EARTH_RADIUS_KM,
-});
+/** The same distance as haversineKm, for when it is needed millions of times. */
+export const sphereKm = (a: SpherePoint, b: SpherePoint): number => {
+  const straight = Math.sqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2 + (a.z - b.z) ** 2);
+  return 2 * EARTH_RADIUS_KM * Math.asin(Math.min(1, straight / 2));
+};
 
-/**
- * Shortest distance (km) from point `p` to the segment `a`→`b` — i.e. how far `p` sits
- * off the direct route. Uses a local planar projection and clamps to the segment ends,
- * so a point "beyond" either endpoint measures to that endpoint.
- */
-export const pointToSegmentKm = (p: LatLng, a: LatLng, b: LatLng): number => {
-  const P = projectKm(a, p);
-  const B = projectKm(a, b);
-  const lenSq = B.x * B.x + B.y * B.y;
-  if (lenSq === 0) {
-    return haversineKm(p, a);
-  }
-  let t = (P.x * B.x + P.y * B.y) / lenSq;
-  t = Math.max(0, Math.min(1, t));
-  const dx = P.x - t * B.x;
-  const dy = P.y - t * B.y;
-  return Math.sqrt(dx * dx + dy * dy);
+// The point this many km away from another, in a direction in degrees (0 is north).
+export const pointAt = (from: LatLng, km: number, bearing: number): LatLng => {
+  const angle = km / EARTH_RADIUS_KM;
+  const direction = toRad(bearing);
+  const lat1 = toRad(from.lat);
+  const lat2 = Math.asin(
+    Math.sin(lat1) * Math.cos(angle) +
+      Math.cos(lat1) * Math.sin(angle) * Math.cos(direction)
+  );
+  const lng2 =
+    toRad(from.lng) +
+    Math.atan2(
+      Math.sin(direction) * Math.sin(angle) * Math.cos(lat1),
+      Math.cos(angle) - Math.sin(lat1) * Math.sin(lat2)
+    );
+
+  return { lat: toDeg(lat2), lng: ((toDeg(lng2) + 540) % 360) - 180 };
 };

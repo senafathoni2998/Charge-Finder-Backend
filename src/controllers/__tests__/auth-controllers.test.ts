@@ -33,8 +33,10 @@ jest.mock("../../utils/image-paths", () => ({
 jest.mock("../../models/user", () => {
     const UserMock = jest.fn() as jest.Mock & {
         findOne: jest.Mock;
+        findById: jest.Mock;
     };
     UserMock.findOne = jest.fn();
+    UserMock.findById = jest.fn();
     return { __esModule: true, default: UserMock };
 });
 
@@ -52,6 +54,7 @@ const buildRes = (): MockResponse => ({
 
 const UserMock = User as unknown as jest.Mock & {
   findOne: jest.Mock;
+  findById: jest.Mock;
 };
 
 const validationResultMock = validationResult as unknown as jest.Mock;
@@ -176,6 +179,8 @@ describe("auth-controllers", () => {
         const next = jest.fn();
 
         UserMock.findOne.mockResolvedValue(null);
+        // Whatever it is compared with, nobody gets in without an account.
+        bcryptCompareMock.mockResolvedValue(true);
 
         await login(req, res as any, next);
 
@@ -223,6 +228,78 @@ describe("auth-controllers", () => {
     });
   });
 
+  describe("login of a suspended account", () => {
+    const suspended = {
+        id: "u1",
+        name: "User",
+        password: "hashed",
+        status: "suspended",
+        toObject: jest.fn().mockReturnValue({ id: "u1", name: "User" })
+    };
+
+    it("is refused with the reason, and starts no session", async () => {
+        req.body = { email: "test@test.com", password: "pw" };
+        const res = buildRes();
+        const next = jest.fn();
+        UserMock.findOne.mockResolvedValue(suspended);
+        bcryptCompareMock.mockResolvedValue(true);
+
+        await login(req, res as any, next);
+
+        expect(next.mock.calls[0][0]).toMatchObject({
+            code: 403,
+            message: "This account is suspended."
+        });
+        expect(req.session.regenerate).not.toHaveBeenCalled();
+        expect(jwtSignMock).not.toHaveBeenCalled();
+    });
+
+    // Otherwise anyone could look up which accounts are suspended.
+    it("does not say so to someone with the wrong password", async () => {
+        req.body = { email: "test@test.com", password: "wrong" };
+        const next = jest.fn();
+        UserMock.findOne.mockResolvedValue(suspended);
+        bcryptCompareMock.mockResolvedValue(false);
+
+        await login(req, buildRes() as any, next);
+
+        expect(next.mock.calls[0][0].code).toBe(401);
+    });
+  });
+
+  it("login ties the session to the password it was started with", async () => {
+      const changedAt = new Date("2026-12-26T03:00:00.000Z");
+      req.body = { email: "test@test.com", password: "pw" };
+      const res = buildRes();
+      UserMock.findOne.mockResolvedValue({
+          id: "u1",
+          name: "User",
+          password: "hashed",
+          passwordChangedAt: changedAt,
+          toObject: () => ({ id: "u1", name: "User" })
+      });
+      bcryptCompareMock.mockResolvedValue(true);
+
+      await login(req, res as any, jest.fn());
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(req.session.passwordStamp).toBe(changedAt.getTime());
+  });
+
+  it.each(["regenerate", "save"])("login reports a session store that fails on %s", async (step) => {
+      req.body = { email: "test@test.com", password: "pw" };
+      req.session[step] = jest.fn((done) => done(new Error("redis")));
+      const next = jest.fn();
+      UserMock.findOne.mockResolvedValue({
+          id: "u1", name: "User", password: "hashed", toObject: () => ({ id: "u1", name: "User" })
+      });
+      bcryptCompareMock.mockResolvedValue(true);
+
+      await login(req, buildRes() as any, next);
+
+      expect(next.mock.calls[0][0]).toMatchObject({ code: 500, message: "Session error" });
+  });
+
   describe("createAdmin", () => {
     it("returns 201 on success", async () => {
          req.body = { 
@@ -266,22 +343,74 @@ describe("auth-controllers", () => {
           expect(res.clearCookie).toHaveBeenCalledWith("sid");
           expect(res.status).toHaveBeenCalledWith(200);
       });
+
+      // Without Redis there is no session to end, and it would still work afterwards.
+      it("does not say it is done when the session could not be reached", async () => {
+          const res = buildRes();
+
+          await logout({} as any, res as any, jest.fn());
+
+          expect(res.status).toHaveBeenCalledWith(503);
+          expect(res.json).toHaveBeenCalledWith({ message: "Logout failed" });
+          expect(res.clearCookie).not.toHaveBeenCalled();
+      });
   });
 
   describe("getSession", () => {
-      it("returns session info", () => {
-          req.session.user = { id: "u1" };
+      const ask = async (account: unknown) => {
+          req.session.user = { id: "u1", username: "Budi", role: "admin" };
           req.sessionID = "sid123";
+          UserMock.findById.mockReturnValue({
+              select: () => ({
+                  lean: account instanceof Error
+                      ? jest.fn().mockRejectedValue(account)
+                      : jest.fn().mockResolvedValue(account)
+              })
+          });
           const res = buildRes();
+          await getSession(req, res as any);
+          return res;
+      };
 
-          getSession(req, res as any);
+      it("says who is signed in, with the role they have today", async () => {
+          const res = await ask({ role: "user" });
+
+          expect(res.status).toHaveBeenCalledWith(200);
+          // Without the session's id: scripts on the page are not supposed to see it.
+          expect(res.json).toHaveBeenCalledWith({
+              user: { id: "u1", username: "Budi", role: "user" },
+              isLoggedIn: true
+          });
+      });
+
+      it.each([
+          ["the password was changed since", { passwordChangedAt: new Date() }],
+          ["the account is gone", null]
+      ])("says nobody is signed in when %s", async (_why, account) => {
+          const res = await ask(account);
+
+          expect(res.status).toHaveBeenCalledWith(200);
+          expect(res.json).toHaveBeenCalledWith({ user: null, isLoggedIn: false });
+      });
+
+      // Otherwise the app can only say "sign in again", which will not work either.
+      it("says so when the account is suspended", async () => {
+          const res = await ask({ status: "suspended" });
 
           expect(res.status).toHaveBeenCalledWith(200);
           expect(res.json).toHaveBeenCalledWith({
-              sessionId: "sid123",
-              user: { id: "u1" },
-              isLoggedIn: true
+              user: null,
+              isLoggedIn: false,
+              message: "This account is suspended."
           });
+      });
+
+      // "Nobody" would sign the person out over a hiccup of the database.
+      it("says it does not know when the database cannot answer", async () => {
+          const res = await ask(new Error("no connection"));
+
+          expect(res.status).toHaveBeenCalledWith(503);
+          expect(res.json).toHaveBeenCalledWith({ message: "Authentication check failed." });
       });
   });
 });

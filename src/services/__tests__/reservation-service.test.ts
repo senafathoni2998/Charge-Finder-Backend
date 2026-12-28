@@ -2,28 +2,14 @@ import { Types } from "mongoose";
 import {
   validateReservationWindow,
   getConnectorPorts,
-  countOverlappingReservations,
-  userHasOverlappingReservation,
+  peakReservations,
   buildReservationPayload,
   RESERVATION_LIMITS,
 } from "../reservation-service";
-import Reservation from "../../models/reservation";
-
-jest.mock("../../models/reservation", () => ({
-  __esModule: true,
-  default: { countDocuments: jest.fn(), exists: jest.fn() },
-}));
-
-const ReservationMock = Reservation as unknown as {
-  countDocuments: jest.Mock;
-  exists: jest.Mock;
-};
 
 const NOW = new Date("2026-06-30T12:00:00.000Z");
 const minutes = (n: number) => n * 60 * 1000;
 const at = (offsetMs: number) => new Date(NOW.getTime() + offsetMs);
-
-beforeEach(() => jest.clearAllMocks());
 
 describe("validateReservationWindow", () => {
   it("accepts a valid future window", () => {
@@ -80,6 +66,11 @@ describe("getConnectorPorts", () => {
     expect(getConnectorPorts(station, "Type2")).toBe(1);
   });
 
+  it("adds up the rows of the same type", () => {
+    const connectors = [...station.connectors, { type: "CCS2", ports: 2 }];
+    expect(getConnectorPorts({ connectors }, "CCS2")).toBe(5);
+  });
+
   it("returns null when the connector type is absent", () => {
     expect(getConnectorPorts(station, "CHAdeMO")).toBeNull();
   });
@@ -90,48 +81,33 @@ describe("getConnectorPorts", () => {
   });
 });
 
-describe("countOverlappingReservations", () => {
-  it("counts ACTIVE reservations overlapping the window", async () => {
-    ReservationMock.countDocuments.mockResolvedValue(2);
-    const start = at(minutes(30));
-    const end = at(minutes(90));
-
-    const result = await countOverlappingReservations("s1", "CCS2", start, end);
-
-    expect(result).toBe(2);
-    expect(ReservationMock.countDocuments).toHaveBeenCalledWith({
-      station: "s1",
-      connectorType: "CCS2",
-      status: "ACTIVE",
-      startTime: { $lt: end },
-      endTime: { $gt: start },
-    });
+describe("peakReservations", () => {
+  const slot = (from: number, to: number) => ({
+    startTime: at(minutes(from)),
+    endTime: at(minutes(to)),
   });
-
-  it("excludes a given id when provided", async () => {
-    ReservationMock.countDocuments.mockResolvedValue(0);
-    await countOverlappingReservations("s1", "CCS2", at(0), at(minutes(60)), "r9");
-    expect(ReservationMock.countDocuments.mock.calls[0][0]._id).toEqual({
-      $ne: "r9",
-    });
-  });
-});
-
-describe("userHasOverlappingReservation", () => {
-  it("returns true when an overlapping reservation exists", async () => {
-    ReservationMock.exists.mockResolvedValue({ _id: "r1" });
-    const result = await userHasOverlappingReservation("u1", at(0), at(minutes(60)));
-    expect(result).toBe(true);
-    expect(ReservationMock.exists).toHaveBeenCalledWith(
-      expect.objectContaining({ user: "u1", status: "ACTIVE" })
+  const peak = (slots: [number, number][], from = 0, to = 120) =>
+    peakReservations(
+      slots.map(([start, end]) => slot(start, end)),
+      at(minutes(from)),
+      at(minutes(to))
     );
+
+  it.each<[string, [number, number][], number]>([
+    ["none", [], 0],
+    ["one for the whole time", [[-30, 150]], 1],
+    ["two that follow each other", [[0, 60], [60, 120]], 1],
+    ["two with a gap in between", [[0, 30], [90, 120]], 1],
+    ["two that overlap for a moment", [[0, 61], [60, 120]], 2],
+    ["the same slot three times", [[30, 60], [30, 60], [30, 60]], 3],
+    ["a busy start and a quiet end", [[-60, 15], [-30, 20], [60, 120]], 2],
+    ["a quiet start and a busy end", [[0, 60], [90, 120], [100, 200], [110, 130]], 3],
+  ])("counts %s", (_what, slots, expected) => {
+    expect(peak(slots)).toBe(expected);
   });
 
-  it("returns false otherwise", async () => {
-    ReservationMock.exists.mockResolvedValue(null);
-    expect(await userHasOverlappingReservation("u1", at(0), at(minutes(60)))).toBe(
-      false
-    );
+  it("leaves out what is over at the start, or begins at the end", () => {
+    expect(peak([[-60, 0], [120, 180]])).toBe(0);
   });
 });
 
@@ -140,7 +116,7 @@ describe("buildReservationPayload", () => {
     const payload = buildReservationPayload(
       {
         _id: "r1",
-        station: { _id: "s1", name: "Hub", address: "Main St" },
+        station: { _id: "s1", name: "Hub", address: "Main St", status: "BUSY", notes: "-" },
         vehicle: { _id: "v1", name: "Tesla" },
         connectorType: "CCS2",
         startTime: at(minutes(30)),
@@ -150,7 +126,12 @@ describe("buildReservationPayload", () => {
       },
       NOW
     );
-    expect(payload.station).toEqual({ id: "s1", name: "Hub", address: "Main St" });
+    expect(payload.station).toEqual({
+      id: "s1",
+      name: "Hub",
+      address: "Main St",
+      status: "BUSY",
+    });
     expect(payload.vehicle).toEqual({ id: "v1", name: "Tesla" });
     expect(payload.effectiveStatus).toBe("ACTIVE");
     expect(payload.isPast).toBe(false);

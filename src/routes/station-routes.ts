@@ -3,10 +3,27 @@ import { check } from "express-validator";
 import { adminMiddleware } from "../middleware/authMiddleware";
 import { fileUpload } from "../middleware/fileUpload";
 import { normalizeStationBody } from "../middleware/normalizeStationBody";
+import { MAX_TICKET_KWH, MIN_TICKET_KWH } from "../services/payment/pricing";
+import { connectorTypeField, idField, numberField } from "./validators";
 
 const router = express.Router();
 
 const stationControllers = require("../controllers/station-controllers");
+
+const connectorFields = [
+  connectorTypeField("connectors.*.type"),
+  numberField("connectors.*.powerKW", 0),
+  numberField("connectors.*.ports", 0),
+  numberField("connectors.*.availablePorts", 0),
+];
+
+// Null takes the price away again.
+const optionalPriceFields = [
+  "fastPerKwh",
+  "ultraFastPerKwh",
+  "fastServiceFee",
+  "ultraFastServiceFee",
+].map((price) => numberField(`pricing.${price}`, 0).optional({ values: "null" }));
 
 router.post(
   "/add-station",
@@ -21,10 +38,7 @@ router.post(
     check("lng").not().isEmpty(),
     check("address").not().isEmpty(),
     check("connectors").isArray({ min: 1 }),
-    check("connectors.*.type").isIn(["CCS2", "Type2", "CHAdeMO"]),
-    check("connectors.*.powerKW").not().isEmpty(),
-    check("connectors.*.ports").not().isEmpty(),
-    check("connectors.*.availablePorts").not().isEmpty(),
+    ...connectorFields,
     check("status").isIn(["AVAILABLE", "BUSY", "OFFLINE"]),
     check("lastUpdatedISO").not().isEmpty(),
     check("photos").optional().isArray(),
@@ -32,11 +46,15 @@ router.post(
     check("photos.*.gradient").optional().not().isEmpty(),
     check("pricing").not().isEmpty(),
     check("pricing.currency").not().isEmpty(),
-    check("pricing.perKwh").not().isEmpty(),
-    check("pricing.fastPerKwh").optional().isFloat({ min: 0 }).toFloat(),
-    check("pricing.ultraFastPerKwh").optional().isFloat({ min: 0 }).toFloat(),
+    // perKwh is the required, always-charged rate and is now the basis of a real
+    // server-side quote, so it gets at least the guard the optional tiers already had.
+    check("pricing.perKwh").isFloat({ min: 0 }).toFloat(),
+    ...optionalPriceFields,
     check("amenities").optional().isArray(),
-    check("notes").optional().isString(),
+    // `values: "null"` so an explicit null counts as absent. Bare .optional()
+    // skips only undefined, which made a client sending notes:null fail
+    // .isString() with an error attributed to no field.
+    check("notes").optional({ values: "null" }).isString(),
   ],
   stationControllers.addStation
 );
@@ -47,18 +65,13 @@ router.patch(
   fileUpload.single("featuredImage"),
   normalizeStationBody,
   [
-    check("stationId").not().isEmpty(),
+    idField("stationId"),
     check("name").optional().not().isEmpty(),
     check("lat").optional().not().isEmpty(),
     check("lng").optional().not().isEmpty(),
     check("address").optional().not().isEmpty(),
     check("connectors").optional().isArray({ min: 1 }),
-    check("connectors.*.type")
-      .optional()
-      .isIn(["CCS2", "Type2", "CHAdeMO"]),
-    check("connectors.*.powerKW").optional().not().isEmpty(),
-    check("connectors.*.ports").optional().not().isEmpty(),
-    check("connectors.*.availablePorts").optional().not().isEmpty(),
+    ...connectorFields,
     check("status").optional().isIn(["AVAILABLE", "BUSY", "OFFLINE"]),
     check("lastUpdatedISO").optional().not().isEmpty(),
     check("photos").optional().isArray(),
@@ -66,11 +79,13 @@ router.patch(
     check("photos.*.gradient").optional().not().isEmpty(),
     check("pricing").optional().not().isEmpty(),
     check("pricing.currency").optional().not().isEmpty(),
-    check("pricing.perKwh").optional().not().isEmpty(),
-    check("pricing.fastPerKwh").optional().isFloat({ min: 0 }).toFloat(),
-    check("pricing.ultraFastPerKwh").optional().isFloat({ min: 0 }).toFloat(),
+    check("pricing.perKwh").optional().isFloat({ min: 0 }).toFloat(),
+    ...optionalPriceFields,
     check("amenities").optional().isArray(),
-    check("notes").optional().isString(),
+    // `values: "null"` so an explicit null counts as absent. Bare .optional()
+    // skips only undefined, which made a client sending notes:null fail
+    // .isString() with an error attributed to no field.
+    check("notes").optional({ values: "null" }).isString(),
     check("removeFeaturedImage").optional().isBoolean(),
   ],
   stationControllers.updateStation
@@ -79,13 +94,17 @@ router.patch(
 router.post(
   "/request-ticket",
   [
-    check("stationId").not().isEmpty(),
+    idField("stationId"),
     check("connectorType").optional().isIn(["CCS2", "Type2", "CHAdeMO"]),
     check("chargingSpeed")
       .optional()
       .isIn(["NORMAL", "FAST", "ULTRA_FAST"]),
-    check("ticketKwh").optional().isFloat({ min: 0 }).toFloat(),
-    check("vehicleId").optional().not().isEmpty(),
+    check("ticketKwh")
+      .isFloat({ min: MIN_TICKET_KWH, max: MAX_TICKET_KWH })
+      .toFloat(),
+    // Apps from before this do not send it.
+    check("expectedAmountIdr").optional().isInt({ min: 0 }).toInt(),
+    idField("vehicleId").optional(),
   ],
   stationControllers.requestChargingTicket
 );
@@ -93,9 +112,13 @@ router.post(
 router.post(
   "/start-charging",
   [
-    check("stationId").not().isEmpty(),
+    idField("stationId"),
     check("connectorType").optional().isIn(["CCS2", "Type2", "CHAdeMO"]),
-    check("vehicleId").optional().not().isEmpty(),
+    idField("vehicleId").optional(),
+    check("batteryPercent")
+      .optional({ values: "null" })
+      .isFloat({ min: 0, max: 100 })
+      .toFloat(),
     check("notifyAtPercent").optional({ values: "falsy" }).isInt({ min: 1, max: 99 }),
   ],
   stationControllers.startCharging
@@ -104,7 +127,7 @@ router.post(
 router.patch(
   "/charging-progress",
   [
-    check("stationId").not().isEmpty(),
+    idField("stationId"),
     check("progressPercent").optional().isFloat({ min: 0, max: 100 }).toFloat(),
   ],
   stationControllers.updateChargingProgress
@@ -113,7 +136,7 @@ router.patch(
 router.post(
   "/complete-charging",
   [
-    check("stationId").not().isEmpty(),
+    idField("stationId"),
     check("cancel").optional().isBoolean().toBoolean(),
   ],
   stationControllers.completeCharging
@@ -121,14 +144,44 @@ router.post(
 
 router.post(
   "/cancel-charging",
-  [check("stationId").not().isEmpty()],
+  [idField("stationId")],
   stationControllers.cancelCharging
 );
 
 router.get(
   "/:stationId/active-ticket",
-  [check("stationId").not().isEmpty()],
+  [idField("stationId")],
   stationControllers.getActiveTicketForStation
+);
+
+// The authoritative price of a ticket. The client displays this; it never computes
+// or supplies an amount of its own.
+router.get(
+  "/:stationId/quote",
+  [
+    idField("stationId"),
+    check("ticketKwh").isFloat({ min: MIN_TICKET_KWH, max: MAX_TICKET_KWH }),
+    check("chargingSpeed").optional().isIn(["NORMAL", "FAST", "ULTRA_FAST"]),
+  ],
+  stationControllers.getTicketQuote
+);
+
+// --- Station check-ins ---
+// A driver's report of what they actually found. Deliberately NOT gated on having
+// charged here (unlike reviews): the most valuable report comes from someone who
+// arrived and couldn't. Eligibility is proximity, checked in the controller.
+router.post(
+  "/:stationId/check-ins",
+  [
+    idField("stationId"),
+    check("outcome").isIn(["WORKING", "BROKEN", "OCCUPIED", "INACCESSIBLE"]),
+    check("connectorType").optional().isIn(["CCS2", "Type2", "CHAdeMO"]),
+    check("note").optional({ values: "null" }).isString().isLength({ max: 500 }),
+    // Where the reporter is. Required, because proximity IS the eligibility rule.
+    check("lat").isFloat({ min: -90, max: 90 }).toFloat(),
+    check("lng").isFloat({ min: -180, max: 180 }).toFloat(),
+  ],
+  stationControllers.createStationCheckIn
 );
 
 // --- Station reviews & ratings ---
@@ -140,7 +193,7 @@ router.get(
 router.post(
   "/:stationId/reviews",
   [
-    check("stationId").not().isEmpty(),
+    idField("stationId"),
     check("rating").isInt({ min: 1, max: 5 }).toInt(),
     check("comment").optional().isString().isLength({ max: 1000 }),
   ],
@@ -150,14 +203,14 @@ router.post(
 // Fetch the caller's own review for a station (or null).
 router.get(
   "/:stationId/reviews/me",
-  [check("stationId").not().isEmpty()],
+  [idField("stationId")],
   stationControllers.getMyStationReview
 );
 
 // Delete the caller's own review.
 router.delete(
   "/:stationId/reviews",
-  [check("stationId").not().isEmpty()],
+  [idField("stationId")],
   stationControllers.deleteMyStationReview
 );
 
@@ -165,14 +218,14 @@ router.delete(
 router.delete(
   "/:stationId/reviews/:reviewId",
   adminMiddleware,
-  [check("reviewId").not().isEmpty()],
+  [idField("reviewId")],
   stationControllers.adminDeleteStationReview
 );
 
 router.delete(
   "/delete-station",
   adminMiddleware,
-  [check("stationId").not().isEmpty()],
+  [idField("stationId")],
   stationControllers.deleteStation
 );
 

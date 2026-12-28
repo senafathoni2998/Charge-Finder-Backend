@@ -1,13 +1,13 @@
 import {
+  getStationIssues,
   getUsers,
   createUser,
   updateUser,
   deleteUser,
 } from "../admin-controllers";
 import User from "../../models/user";
-import Vehicle from "../../models/vehicle";
-import ChargingTicket from "../../models/charging-ticket";
 import HttpError from "../../models/http-error";
+import { findStationIssues } from "../../services/station-issues";
 import { validationResult } from "express-validator";
 import bcrypt from "bcryptjs";
 import mongoose from "mongoose";
@@ -22,11 +22,21 @@ jest.mock("bcryptjs", () => ({
 }));
 
 jest.mock("mongoose", () => ({
-  startSession: jest.fn(),
-  Types: {
-      ObjectId: jest.fn()
-  }
+  connection: { transaction: jest.fn() },
 }));
+
+// What deleting and suspending change is tested against a real database, in
+// src/__dbtests__/delete-user.test.ts and reserve.test.ts.
+jest.mock("../../models/charging-history", () => ({}));
+jest.mock("../../models/reservation", () => ({}));
+jest.mock("../../models/station-check-in", () => ({}));
+jest.mock("../../models/station-review", () => ({}));
+jest.mock("../../models/trip", () => ({}));
+jest.mock("../../services/charging-ticket-service", () => ({}));
+jest.mock("../../realtime/charging-progress", () => ({}));
+
+// Tested against a real database, in src/__dbtests__/station-issues.test.ts.
+jest.mock("../../services/station-issues", () => ({ findStationIssues: jest.fn() }));
 
 jest.mock("../../utils/image-paths", () => ({
   deletePublicImageFile: jest.fn(),
@@ -45,21 +55,8 @@ jest.mock("../../models/user", () => {
     return { __esModule: true, default: UserMock };
 });
 
-jest.mock("../../models/vehicle", () => {
-    const VehicleMock = jest.fn() as jest.Mock & {
-        deleteMany: jest.Mock;
-    };
-    VehicleMock.deleteMany = jest.fn();
-    return { __esModule: true, default: VehicleMock };
-});
-
-jest.mock("../../models/charging-ticket", () => {
-    const ChargingMock = jest.fn() as jest.Mock & {
-        deleteMany: jest.Mock;
-    };
-    ChargingMock.deleteMany = jest.fn();
-    return { __esModule: true, default: ChargingMock };
-});
+jest.mock("../../models/vehicle", () => ({}));
+jest.mock("../../models/charging-ticket", () => ({}));
 
 type MockResponse = {
   status: jest.Mock;
@@ -71,21 +68,25 @@ const buildRes = (): MockResponse => ({
   json: jest.fn(),
 });
 
+// Mirrors the paginated query chain: find().select().sort().skip().limit().lean()
+const buildPagedChain = (rows: unknown[]) => {
+  const lean = jest.fn().mockResolvedValue(rows);
+  const limit = jest.fn().mockReturnValue({ lean });
+  const skip = jest.fn().mockReturnValue({ limit });
+  const sort = jest.fn().mockReturnValue({ skip });
+  const select = jest.fn().mockReturnValue({ sort });
+  return { query: { select }, select, sort, skip, limit, lean };
+};
+
 const UserMock = User as unknown as jest.Mock & {
   find: jest.Mock;
   findOne: jest.Mock;
   findById: jest.Mock;
+  countDocuments: jest.Mock;
 };
-const VehicleMock = Vehicle as unknown as jest.Mock & {
-    deleteMany: jest.Mock;
-};
-const ChargingTicketMock = ChargingTicket as unknown as jest.Mock & {
-    deleteMany: jest.Mock;
-};
-
 const validationResultMock = validationResult as unknown as jest.Mock;
 const bcryptHashMock = bcrypt.hash as jest.Mock;
-const startSessionMock = mongoose.startSession as jest.Mock;
+const transactionMock = mongoose.connection.transaction as jest.Mock;
 const deleteImageMock = deletePublicImageFile as jest.Mock;
 const getImagePathMock = getPublicImagePathFromFile as jest.Mock;
 
@@ -94,11 +95,9 @@ describe("admin-controllers", () => {
     UserMock.find.mockReset();
     UserMock.findOne.mockReset();
     UserMock.findById.mockReset();
-    VehicleMock.deleteMany.mockReset();
-    ChargingTicketMock.deleteMany.mockReset();
     validationResultMock.mockReset();
     bcryptHashMock.mockReset();
-    startSessionMock.mockReset();
+    transactionMock.mockReset().mockImplementation((work) => work());
     deleteImageMock.mockReset();
     getImagePathMock.mockReset();
 
@@ -108,17 +107,25 @@ describe("admin-controllers", () => {
     });
   });
 
+  it("says so when the stations could not be checked", async () => {
+    (findStationIssues as jest.Mock).mockRejectedValue(new Error("no database"));
+    const next = jest.fn();
+    await getStationIssues({} as never, buildRes() as never, next);
+    expect(next).toHaveBeenCalledWith(
+      new HttpError("Checking the stations failed, please try again.", 500),
+    );
+  });
+
   describe("getUsers", () => {
     it("returns 500 if database fetch fails", async () => {
-        const req = {};
+        const req = { query: {} };
         const res = buildRes();
         const next = jest.fn();
-        
-        UserMock.find.mockReturnValue({
-            select: jest.fn().mockReturnValue({
-                lean: jest.fn().mockRejectedValue(new Error("DB Error"))
-            })
-        });
+
+        const chain = buildPagedChain([]);
+        chain.lean.mockRejectedValue(new Error("DB Error"));
+        UserMock.find.mockReturnValue(chain.query);
+        UserMock.countDocuments = jest.fn().mockResolvedValue(0);
 
         await getUsers(req as any, res as any, next);
 
@@ -127,22 +134,63 @@ describe("admin-controllers", () => {
     });
 
     it("returns users successfully without passwords", async () => {
-        const req = {};
+        const req = { query: {} };
         const res = buildRes();
         const next = jest.fn();
-        
+
         const mockUsers = [{ name: "User1" }, { name: "User2" }];
-        UserMock.find.mockReturnValue({
-            select: jest.fn().mockReturnValue({
-                lean: jest.fn().mockResolvedValue(mockUsers)
-            })
-        });
+        UserMock.find.mockReturnValue(buildPagedChain(mockUsers).query);
+        UserMock.countDocuments = jest.fn().mockResolvedValue(2);
 
         await getUsers(req as any, res as any, next);
 
         expect(UserMock.find).toHaveBeenCalled();
         expect(res.status).toHaveBeenCalledWith(200);
-        expect(res.json).toHaveBeenCalledWith({ users: mockUsers });
+        expect(res.json).toHaveBeenCalledWith(
+            expect.objectContaining({ users: mockUsers })
+        );
+    });
+
+    // User.find() with no bound loaded every account — each with its embedded
+    // vehicles and tickets arrays — into memory and serialized the lot. At 100k
+    // users that is not a slow page, it is an out-of-memory crash of the whole
+    // process, triggered by an admin opening a screen.
+    it("bounds the query and reports the true total", async () => {
+        const res = buildRes();
+        const chain = buildPagedChain([{ name: "User1" }]);
+        UserMock.find.mockReturnValue(chain.query);
+        UserMock.countDocuments = jest.fn().mockResolvedValue(4321);
+
+        await getUsers({ query: {} } as any, res as any, jest.fn());
+
+        expect(chain.limit).toHaveBeenCalled();
+        expect(chain.limit.mock.calls[0][0]).toBeGreaterThan(0);
+        expect(res.json).toHaveBeenCalledWith(
+            expect.objectContaining({ total: 4321 })
+        );
+    });
+
+    it("clamps a caller-supplied limit", async () => {
+        const res = buildRes();
+        const chain = buildPagedChain([]);
+        UserMock.find.mockReturnValue(chain.query);
+        UserMock.countDocuments = jest.fn().mockResolvedValue(0);
+
+        await getUsers({ query: { limit: "100000" } } as any, res as any, jest.fn());
+
+        expect(chain.limit.mock.calls[0][0]).toBeLessThanOrEqual(500);
+    });
+
+    it("sorts on a stable key so pages cannot overlap or skip rows", async () => {
+        const res = buildRes();
+        const chain = buildPagedChain([]);
+        UserMock.find.mockReturnValue(chain.query);
+        UserMock.countDocuments = jest.fn().mockResolvedValue(0);
+
+        await getUsers({ query: { offset: "50" } } as any, res as any, jest.fn());
+
+        expect(chain.sort).toHaveBeenCalled();
+        expect(chain.skip).toHaveBeenCalledWith(50);
     });
   });
 
@@ -319,6 +367,104 @@ describe("admin-controllers", () => {
     });
   });
 
+  describe("changing a password as admin", () => {
+    const change = async (body: object, account: string) => {
+        const session: any = {
+            regenerate: jest.fn((done) => done()),
+            save: jest.fn((done) => done())
+        };
+        const req = {
+            params: { userId: account }, body, session, user: { id: "admin-1", role: "admin" }
+        };
+        const stored: any = {};
+        const user: any = {
+            id: account, name: "Budi", role: "admin", toObject: () => ({}),
+            // What was saved, not what the object holds afterwards: only the database
+            // signs anybody out.
+            save: jest.fn(async () => {
+                stored.passwordChangedAt = user.passwordChangedAt;
+            })
+        };
+        UserMock.findById.mockResolvedValue(user);
+        bcryptHashMock.mockResolvedValue("new_hashed_pw");
+        const res = buildRes();
+        await updateUser(req as any, res as any, jest.fn());
+        expect(res.status).toHaveBeenCalledWith(200);
+        return { stored, session };
+    };
+
+    it("signs that person out everywhere, and leaves the admin alone", async () => {
+        const { stored, session } = await change({ password: "new_pw" }, "u1");
+
+        expect(stored.passwordChangedAt).toBeInstanceOf(Date);
+        expect(session.regenerate).not.toHaveBeenCalled();
+    });
+
+    it("keeps the admin signed in after changing their own", async () => {
+        const { stored, session } = await change({ password: "new_pw" }, "admin-1");
+
+        expect(session.passwordStamp).toBe(stored.passwordChangedAt.getTime());
+    });
+
+    it("signs nobody out over another change", async () => {
+        const { stored, session } = await change({ name: "Budi S." }, "u1");
+
+        expect(stored).toEqual({ passwordChangedAt: undefined });
+        expect(session.regenerate).not.toHaveBeenCalled();
+    });
+  });
+
+  // The last admin who locks themselves out leaves nobody to undo it.
+  describe("an admin's own account", () => {
+    const me = () => ({
+        id: "abc123", name: "Admin", role: "admin", status: "active",
+        save: jest.fn(), toObject: () => ({})
+    });
+    const ask = async (action: any, userId: string, body = {}) => {
+        const account = me();
+        UserMock.findById.mockResolvedValue(account);
+        const res = buildRes();
+        const next = jest.fn();
+        await action(
+            { params: { userId }, body, user: { id: "abc123", role: "admin" } },
+            res,
+            next
+        );
+        return { account, res, next };
+    };
+
+    // The database reads "ABC123" and "abc123" as the same id.
+    it.each(["abc123", "ABC123"])("cannot be deleted by themselves (%s)", async (id) => {
+        const { account, next } = await ask(deleteUser, id);
+
+        expect(next.mock.calls[0][0]).toMatchObject({
+            code: 409, message: "You can't delete your own account."
+        });
+        expect(transactionMock).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ["suspended", { status: "suspended", name: "X" }, "You can't suspend your own account."],
+        ["demoted", { role: "user", name: "X" }, "You can't remove your own admin role."]
+    ])("cannot be %s by themselves, and nothing else is saved", async (_what, body, message) => {
+        const { account, next } = await ask(updateUser, "ABC123", body);
+
+        expect(next.mock.calls[0][0]).toMatchObject({ code: 409, message });
+        expect(account.name).toBe("Admin");
+        expect(account.save).not.toHaveBeenCalled();
+    });
+
+    // The edit form always sends role and status along with the name.
+    it("can still be renamed by themselves", async () => {
+        const { account, res } = await ask(updateUser, "abc123", {
+            name: "Nama Baru", role: "admin", status: "active"
+        });
+
+        expect(account.name).toBe("Nama Baru");
+        expect(res.status).toHaveBeenCalledWith(200);
+    });
+  });
+
   describe("deleteUser", () => {
     it("returns 404 if user not found", async () => {
         const req = { params: { userId: "u1" } };
@@ -331,36 +477,6 @@ describe("admin-controllers", () => {
 
         expect(next).toHaveBeenCalledWith(expect.any(HttpError));
         expect(next.mock.calls[0][0].code).toBe(404);
-    });
-
-    it("deletes user and associated data successfully", async () => {
-        const req = { params: { userId: "u1" } };
-        const res = buildRes();
-        const next = jest.fn();
-
-        const mockUser = {
-            _id: "u1",
-            image: "profile.jpg",
-            deleteOne: jest.fn()
-        };
-        UserMock.findById.mockResolvedValue(mockUser);
-
-        const mockSession = { 
-            startTransaction: jest.fn(), 
-            commitTransaction: jest.fn(),
-            endSession: jest.fn() // Not called in code but good practice to mock
-        };
-        startSessionMock.mockResolvedValue(mockSession);
-        VehicleMock.deleteMany.mockReturnValue({ session: jest.fn() });
-        ChargingTicketMock.deleteMany.mockReturnValue({ session: jest.fn() });
-
-        await deleteUser(req as any, res as any, next);
-
-        expect(VehicleMock.deleteMany).toHaveBeenCalledWith({ owner: "u1" });
-        expect(ChargingTicketMock.deleteMany).toHaveBeenCalledWith({ user: "u1" });
-        expect(mockUser.deleteOne).toHaveBeenCalled();
-        expect(deleteImageMock).toHaveBeenCalledWith("profile.jpg");
-        expect(res.status).toHaveBeenCalledWith(200);
     });
   });
 });
