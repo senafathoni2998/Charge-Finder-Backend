@@ -39,6 +39,8 @@ type RateLimitOptions = {
 // request may hold 100 KB of it.
 const MAX_IDENTITY_LENGTH = 320;
 
+const keyOfName = (identity: string) => `id:${identity.trim().toLowerCase()}`;
+
 /**
  * Where a request came from, as far as that says anything about who sent it.
  *
@@ -92,8 +94,10 @@ export const API_ADDRESSES: ReadonlySet<string> = new Set([
   "/api/admin/users",
   "/api/admin/users/:id",
   "/api/auth/admin/signup",
+  "/api/auth/forgot-password",
   "/api/auth/login",
   "/api/auth/logout",
+  "/api/auth/reset-password",
   "/api/auth/session",
   "/api/auth/signup",
   "/api/places/at",
@@ -195,7 +199,7 @@ export const createRateLimitMiddleware = (options: RateLimitOptions = {}) => {
       .status(503)
       .json({ message: "Service temporarily unavailable, please try again." });
 
-  return async (req: Request, res: Response, next: NextFunction) => {
+  const limit = async (req: Request, res: Response, next: NextFunction) => {
     if (req.method === "OPTIONS") {
       return next();
     }
@@ -209,7 +213,7 @@ export const createRateLimitMiddleware = (options: RateLimitOptions = {}) => {
       typeof identity === "string" &&
       identity.trim() &&
       identity.length <= MAX_IDENTITY_LENGTH
-        ? `id:${identity.trim().toLowerCase()}`
+        ? keyOfName(identity)
         : resolveClientKey(req);
     const routeKey = options.together ? "all" : resolveRouteKey(req);
     const redisKey = `${keyPrefix}:${identityKey}:${routeKey}`;
@@ -258,6 +262,21 @@ export const createRateLimitMiddleware = (options: RateLimitOptions = {}) => {
 
     return next();
   };
+
+  /**
+   * Starts the count of one name from `identityFrom` over. Only for a limit that counts
+   * `together`, because the name does not say for which address of the API.
+   */
+  limit.forget = async (identity: string) => {
+    try {
+      await limiterClient.del(`${keyPrefix}:${keyOfName(identity)}:all`);
+    } catch (err) {
+      // The count ends by itself as well.
+      logger.warn({ err }, "Rate limiter error");
+    }
+  };
+
+  return limit;
 };
 
 export const rateLimitMiddleware = createRateLimitMiddleware();

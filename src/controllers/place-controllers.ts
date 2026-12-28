@@ -3,10 +3,8 @@ import { validationResult } from "express-validator";
 
 import { asyncHandler } from "../middleware/async-handler";
 import HttpError from "../models/http-error";
-import { findAddress, findPlaces, type Language } from "../services/place-search";
-
-const languageOf = (req: Request): Language =>
-  String(req.body.language).startsWith("en") ? "en" : "id";
+import { findAddress, findPlaces } from "../services/place-search";
+import { languageOf } from "../utils/language";
 
 const checkInputs = (req: Request) => {
   if (!validationResult(req).isEmpty()) {

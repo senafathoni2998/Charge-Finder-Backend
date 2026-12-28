@@ -1,10 +1,18 @@
 import type { Request, Response, NextFunction } from "express";
 import HttpError from "../models/http-error";
 
+import { forgetWrongPasswords } from "../middleware/loginRateLimit";
 import User from "../models/user";
+import { logger } from "../logger";
 import { checkAccount, startSession } from "../services/account-session";
+import {
+  canSendResetLinks,
+  findByResetToken,
+  sendResetLink,
+} from "../services/password-reset";
 import { isDuplicateKeyError } from "../utils/duplicate-key";
 import { getPublicImagePathFromFile } from "../utils/image-paths";
+import { languageOf } from "../utils/language";
 import { config } from "../config";
 
 const jwt = require("jsonwebtoken");
@@ -188,6 +196,30 @@ const createAdmin = async (req: Request, res: Response, next: NextFunction) => {
   });
 };
 
+type Account = NonNullable<Awaited<ReturnType<typeof findByResetToken>>>;
+
+/**
+ * Signs somebody in on this device, and answers with who they are
+ *
+ * @security Regenerates the session; the password is left out of the answer
+ */
+const answerSignedIn = async (
+  req: Request,
+  res: Response,
+  account: Account,
+  message: string,
+) => {
+  const { id, email, name } = account;
+  const token = jwt.sign({ userId: id, email, name }, config.jwtSecret, {
+    expiresIn: "1d",
+  });
+  const { password: _, ...userWithoutPassword } = account.toObject({
+    getters: true,
+  });
+  await startSession(req, account);
+  res.status(200).json({ message, user: { id, ...userWithoutPassword, token } });
+};
+
 /**
  * Authenticates a user and creates a session
  *
@@ -254,40 +286,105 @@ const login = async (req: Request, res: Response, next: NextFunction) => {
     return next(new HttpError("This account is suspended.", 403));
   }
 
-  // Generate JWT token for authenticated session
-  let token;
   try {
-    token = jwt.sign(
-      {
-        userId: identifiedUser.id,
-        email: identifiedUser.email,
-        name: identifiedUser.name,
-      },
-      config.jwtSecret,
-      { expiresIn: "1d" },
-    );
-  } catch (err) {
-    const error = new HttpError("Could not log you in, please try again", 500);
-    return next(error);
-  }
-
-  //* Exclude password from the user object before sending the response
-  const { password: _, ...userWithoutPassword } = identifiedUser.toObject({
-    getters: true,
-  });
-
-  const userData = { id: identifiedUser.id, ...userWithoutPassword, token };
-
-  try {
-    await startSession(req, identifiedUser);
+    await answerSignedIn(req, res, identifiedUser, "Logged in successfully!");
   } catch (err) {
     return next(new HttpError("Session error", 500));
   }
+};
 
-  res.status(200).json({
-    message: "Logged in successfully!",
-    user: userData,
+/**
+ * Sends a link for a new password to whoever reads the email of an account
+ *
+ * @purpose Public endpoint for people who cannot sign in any more
+ * @security Answers the same, and as fast, whether or not there is such an account
+ * @body email, language (optional, "en" or "id")
+ * @returns 202, or 503 on a server that has no service to send email with
+ */
+const forgotPassword = async (req: Request, res: Response, next: NextFunction) => {
+  if (!validationResult(req).isEmpty()) {
+    return next(
+      new HttpError("Invalid inputs passed, please check your data.", 422),
+    );
+  }
+  if (!canSendResetLinks()) {
+    logger.warn(
+      "Somebody forgot their password, but APP_URL, EMAIL_API_KEY and EMAIL_FROM are not all set",
+    );
+    return next(new HttpError("Password reset isn't available yet.", 503));
+  }
+
+  let account;
+  try {
+    account = await User.findOne({ email: req.body.email });
+  } catch (err) {
+    return next(
+      new HttpError("Asking for a new password failed, please try again.", 500),
+    );
+  }
+
+  res.status(202).json({
+    message: "If there is an account with this email address, a link is on its way.",
   });
+  // After the answer. The time that it takes would tell who has an account.
+  if (account) await sendResetLink(account, languageOf(req));
+};
+
+/**
+ * Sets a new password for whoever has the link, and signs them in
+ *
+ * @purpose Public endpoint, for the page that the link in the email leads to
+ * @security The link works once. All other sessions of the account end
+ * @authentication Signing in here is not a shortcut: whoever forgot their password has often
+ * used up the wrong ones that they get, and /login then refuses the right one as well
+ * @body token (from the link), password
+ * @returns JSON response with user details and JWT token, like login
+ */
+const resetPassword = async (req: Request, res: Response, next: NextFunction) => {
+  if (!validationResult(req).isEmpty()) {
+    return next(
+      new HttpError("Invalid inputs passed, please check your data.", 422),
+    );
+  }
+  const { token, password } = req.body;
+
+  let account;
+  try {
+    const found = await findByResetToken(token);
+    if (found?.status === "suspended") {
+      return next(new HttpError("This account is suspended.", 403));
+    }
+    account =
+      found &&
+      (await User.findOneAndUpdate(
+        // Not when the link was used by somebody else since we looked.
+        { _id: found._id, password: found.password },
+        {
+          password: await bcrypt.hash(password, 12),
+          passwordChangedAt: new Date(),
+        },
+        { returnDocument: "after" },
+      ));
+  } catch (err) {
+    return next(
+      new HttpError("Password update failed, please try again.", 500),
+    );
+  }
+  if (!account) {
+    return next(
+      new HttpError("This link no longer works. Ask for a new one.", 422),
+    );
+  }
+  await forgetWrongPasswords(account.email, req);
+
+  try {
+    await answerSignedIn(req, res, account, "Password updated successfully!");
+  } catch (err) {
+    // The link is used up. "Try again" would lead nowhere.
+    return next(
+      new HttpError("Your password was changed. Sign in with the new one.", 500),
+    );
+  }
 };
 
 /**
@@ -341,4 +438,12 @@ const getSession = async (req: Request, res: Response) => {
   });
 };
 
-export { signup, login, logout, createAdmin, getSession };
+export {
+  signup,
+  login,
+  logout,
+  createAdmin,
+  forgotPassword,
+  getSession,
+  resetPassword,
+};

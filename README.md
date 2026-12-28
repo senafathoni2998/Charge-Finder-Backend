@@ -100,6 +100,7 @@ src/
 │   ├── station-review-service.ts
 │   ├── station-cache.ts
 │   ├── place-search.ts    # Places by name, addresses by place (Nominatim)
+│   ├── password-reset.ts  # Links for a new password, sent with email.ts (Resend)
 │   ├── vehicle-battery-service.ts
 │   └── charging-history-service.ts
 ├── models/                # Mongoose schemas (Station, User, Vehicle, Reservation,
@@ -173,8 +174,8 @@ node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 |---|---|---|---|
 | `RATE_LIMIT_WINDOW_MS` | No | General rate-limit window (ms) | `60000` |
 | `RATE_LIMIT_MAX` | No | General max requests per window per route | `60` |
-| `SIGNUP_RATE_LIMIT_WINDOW_MS` | No | Window (ms) for signups, login attempts and password changes | `3600000` |
-| `SIGNUP_RATE_LIMIT_MAX` | No | Max signups per IP address, wrong passwords per account from one address, and password changes per account, per window. From all addresses together an account gets 20 times as many wrong passwords | `5` |
+| `SIGNUP_RATE_LIMIT_WINDOW_MS` | No | Window (ms) for signups, login attempts, password changes and links for a new password | `3600000` |
+| `SIGNUP_RATE_LIMIT_MAX` | No | Max signups per IP address, wrong passwords per account from one address, and password changes per account, per window. From all addresses together an account gets 20 times as many wrong passwords. Also the links for a new password per email address; one IP address can ask for 4 times as many | `5` |
 | `TRUST_PROXY_HOPS` | No | How many proxies stand between the visitors and this server. The limits count by the address that follows from it | `1` |
 
 **Place search** (used to plan trips and to add stations)
@@ -185,6 +186,17 @@ node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 | `NOMINATIM_URL` | No | Another server that speaks the same language, such as your own | `https://nominatim.openstreetmap.org` |
 
 > All searches together go out at one a second, and an answer is kept for a day. This is counted per process.
+
+**Forgotten passwords** (an email with a link; without all three, nobody can ask for one)
+
+| Name | Required? | Description | Default |
+|---|---|---|---|
+| `APP_URL` | For this | Address that people open the app at, such as `https://app.example.com`. The link leads there. The server does not start when it has no `https://` or `http://` | — |
+| `EMAIL_API_KEY` | For this | API key of [Resend](https://resend.com/docs/api-reference/emails/send-email), which sends the email. Permission to send is enough | — |
+| `EMAIL_FROM` | For this | Who the email is from, such as `ChargeFinder <hello@example.com>`. The domain has to be verified with Resend first | — |
+| `EMAIL_API_URL` | No | Another server that takes the same requests | `https://api.resend.com/emails` |
+
+> The answer is the same whether or not the email went out. When none arrives, look for `Sending an email failed` in the log, which says why.
 
 **Feature flags & defaults**
 
@@ -246,6 +258,8 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 | POST | `/api/auth/signup` | public | Register a `user` (multipart, optional `image`); extra signup rate limit; 503 if signup disabled |
 | POST | `/api/auth/admin/signup` | admin | Create a new **admin** account (no session/token issued) |
 | POST | `/api/auth/logout` | public | Destroy session and clear the `sid` cookie |
+| POST | `/api/auth/forgot-password` | public | Email a link for a new password to `email`, in `language` (`en` or `id`). 202 whether or not there is such an account; 503 unless email is set up |
+| POST | `/api/auth/reset-password` | public | Set a new `password` with the `token` from that link, and sign in like `/login`. The link works once, for 1 hour, and until the password or the address changes; 422 after that, 403 if the account is suspended. Ends every other session of the account |
 | GET | `/api/auth/session` | public | Return `{ user, isLoggedIn }`, and a `message` when the account is suspended; a changed password ends every other session of the account; 503 if the account cannot be checked |
 
 ### Stations — `/api/stations`

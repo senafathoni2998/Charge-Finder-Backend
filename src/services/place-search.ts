@@ -2,6 +2,7 @@ import { config } from "../config";
 import { logger } from "../logger";
 import HttpError from "../models/http-error";
 import type { LatLng } from "../utils/geo";
+import type { Language } from "../utils/language";
 import { createTurns } from "../utils/turns";
 import { getCachedJson, setCachedJson } from "./station-cache";
 
@@ -17,7 +18,6 @@ const ANSWER_WITHIN_MS = 8000;
 // Counted by this process alone. With more than one, each would send its own.
 const takeTurn = createTurns(1000, 5000);
 
-export type Language = "en" | "id";
 export type FoundPlace = LatLng & { label: string };
 
 const FAILED = "Looking up places failed, please try again later.";

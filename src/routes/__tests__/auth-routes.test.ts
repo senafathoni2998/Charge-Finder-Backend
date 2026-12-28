@@ -21,8 +21,10 @@ jest.mock("../../controllers/auth-controllers", () => ({
   login: jest.fn(),
   signup: jest.fn(),
   createAdmin: jest.fn(),
+  forgotPassword: jest.fn(),
   logout: jest.fn(),
   getSession: jest.fn(),
+  resetPassword: jest.fn(),
 }));
 
 const authRoutes = require("../auth-routes");
@@ -152,9 +154,9 @@ describe("auth-routes", () => {
   });
 
   describe("total route count", () => {
-    it("has exactly 5 routes", () => {
+    it("has exactly 7 routes", () => {
       const routeCount = authRoutes.stack.filter((layer: any) => layer.route).length;
-      expect(routeCount).toBe(5);
+      expect(routeCount).toBe(7);
     });
   });
 });

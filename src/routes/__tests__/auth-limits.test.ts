@@ -20,9 +20,11 @@ const mockAnswer = async (req: Request, res: Response) => {
 };
 jest.mock("../../controllers/auth-controllers", () => ({
   createAdmin: jest.fn(),
+  forgotPassword: (req: Request, res: Response) => mockAnswer(req, res),
   getSession: jest.fn(),
   login: (req: Request, res: Response) => mockAnswer(req, res),
   logout: jest.fn(),
+  resetPassword: (req: Request, res: Response) => mockAnswer(req, res),
   signup: (req: Request, res: Response) => mockAnswer(req, res),
 }));
 
@@ -149,7 +151,7 @@ const signInAndHangUp = async (email: string, password: string, from: string) =>
 // Redis can come back between the moment that a request looks for its session and now.
 // Signing up made the account then, and answered that it had failed.
 describe("without a session to sign in with", () => {
-  it.each(["/signup", "/login"])("%s is refused before anything happens", async (path) => {
+  it.each(["/signup", "/login", "/reset-password"])("%s is refused before anything happens", async (path) => {
     const { port } = server.address() as AddressInfo;
     const response = await fetch(`http://127.0.0.1:${port}${path}`, {
       method: "POST",
@@ -208,6 +210,21 @@ describe("signing in", () => {
     }
   });
 
+  // Nobody guesses with a password that is too short to be one.
+  it("does not count what was never compared", async () => {
+    for (let i = 0; i <= LIMIT; i += 1) {
+      expect(await post("/login", { email: `${DRIVER}@gmail.com`, password: "lima5" }, { from: HOME })).toBe(422);
+    }
+    expect(await signIn(`${DRIVER}@gmail.com`, HOME)).toBe(200);
+  });
+
+  it("lets nobody guess while it cannot count", async () => {
+    mockRedis.isReady = false;
+    const answer = await guess(`${DRIVER}@gmail.com`, HOME);
+    mockRedis.isReady = true;
+    expect(answer).toBe(503);
+  });
+
   // The count for the whole account ends at 20 times as many.
   it("does not count them for the whole account either", async () => {
     for (let i = 0; i <= 20 * LIMIT; i += 1) {
@@ -258,6 +275,63 @@ describe("signing in", () => {
 
   it("does not take a list of addresses", async () => {
     expect(await signIn([`${DRIVER}@gmail.com`], HOME)).toBe(422);
+  });
+});
+
+describe("asking for a new password", () => {
+  const ask = (email: unknown, from: string) =>
+    post("/forgot-password", { email }, { from });
+
+  // Or somebody could fill the mailbox of another person.
+  it("sends a mailbox only a few, whoever asks and however it is written", async () => {
+    for (let i = 0; i < LIMIT; i += 1) {
+      const spelling = i % 2 ? "Rina@Example.com" : "rina@example.com";
+      expect(await ask(spelling, `192.0.2.${i}`)).toBe(200);
+    }
+    expect(await ask("rina@example.com", HOME)).toBe(429);
+    expect(await ask("budi@example.com", HOME)).toBe(200);
+  });
+
+  // Every email counts for what the service sends in a day.
+  it("does not let one address ask for everybody", async () => {
+    for (let i = 0; i < 4 * LIMIT; i += 1) {
+      expect(await ask(`orang${i}@example.com`, HOME)).toBe(200);
+    }
+    expect(await ask("lain@example.com", HOME)).toBe(429);
+    expect(await ask("lain@example.com", CAFE)).toBe(200);
+  });
+
+  it("does not use up what a mailbox gets when the address asked for too many", async () => {
+    for (let i = 0; i < 4 * LIMIT; i += 1) await ask(`orang${i}@example.com`, CAFE);
+    for (let i = 0; i < LIMIT; i += 1) {
+      expect(await ask("rina@example.com", CAFE)).toBe(429);
+    }
+    expect(await ask("rina@example.com", HOME)).toBe(200);
+  });
+
+  it("sends nothing while it cannot count", async () => {
+    mockRedis.isReady = false;
+    const answer = await ask("rina@example.com", HOME);
+    mockRedis.isReady = true;
+    expect(answer).toBe(503);
+  });
+
+  it.each([[["rina@example.com"]], ["bukan email"], [undefined]])("does not take %j", async (email) => {
+    expect(await ask(email, HOME)).toBe(422);
+  });
+});
+
+describe("setting a new password with a link", () => {
+  it.each([
+    [{ token: "a.b.c", password: PASSWORD }, 200],
+    [{ token: "a.b.c", password: "lima5" }, 422],
+    [{ token: "a.b.c", password: [PASSWORD] }, 422],
+    [{ token: "a.b.c" }, 422],
+    [{ token: ["a.b.c"], password: PASSWORD }, 422],
+    [{ token: "", password: PASSWORD }, 422],
+    [{ password: PASSWORD }, 422],
+  ])("%j answers %i", async (body, status) => {
+    expect(await post("/reset-password", body, { from: HOME })).toBe(status);
   });
 });
 

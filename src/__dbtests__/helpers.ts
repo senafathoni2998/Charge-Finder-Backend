@@ -164,12 +164,15 @@ export const call = async (
     params = {},
     query = {},
     file,
+    session,
   }: {
     user?: { _id: Types.ObjectId };
     body?: Record<string, unknown>;
     params?: Record<string, unknown>;
     query?: Record<string, unknown>;
     file?: { destination: string; filename: string };
+    /** Instead of the one that `user` would have. */
+    session?: object;
   },
 ) => {
   let answer: { status: number; body: any } | null = null;
@@ -185,7 +188,7 @@ export const call = async (
     answer = { status: err.code, body: { message: err.message } };
   };
   const who = user && { id: String(user._id) };
-  const req = { user: who, session: { user: who }, body, params, query, file };
+  const req = { user: who, session: session ?? { user: who }, body, params, query, file };
   await handler(req as never, res as never, next as never);
   if (!answer) throw new Error("The controller did not answer.");
   return answer as { status: number; body: any };

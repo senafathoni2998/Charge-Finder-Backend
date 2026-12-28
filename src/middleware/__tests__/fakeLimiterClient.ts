@@ -14,6 +14,7 @@ export const createFakeLimiterClient = () => {
   return {
     isReady: true,
     counts,
+    del: async (key: string) => Number(counts.delete(key)),
     multi: () => {
       const steps: (() => unknown)[] = [];
       const batch = {

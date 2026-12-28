@@ -61,6 +61,15 @@ const envSchema = z.object({
   NOMINATIM_URL: z.string().optional(),
   NOMINATIM_USER_AGENT: z.string().optional(),
 
+  // Email with a link for a new password
+  APP_URL: z.preprocess(
+    (value) => value || undefined,
+    z.url({ protocol: /^https?$/ }).optional(),
+  ),
+  EMAIL_API_KEY: z.string().optional(),
+  EMAIL_FROM: z.string().optional(),
+  EMAIL_API_URL: z.string().optional(),
+
   // Feature flags / misc
   DISABLE_SIGNUP: z.string().optional(),
   ENABLE_DEMO_DATA: z.string().optional(),
@@ -119,6 +128,14 @@ export const config = {
   nominatim: {
     url: env.NOMINATIM_URL || "https://nominatim.openstreetmap.org",
     userAgent: env.NOMINATIM_USER_AGENT || "ev-station-map",
+  },
+
+  // Where people open the app, for the links in an email.
+  appUrl: env.APP_URL,
+  email: {
+    url: env.EMAIL_API_URL || "https://api.resend.com/emails",
+    key: env.EMAIL_API_KEY,
+    from: env.EMAIL_FROM,
   },
 
   disableSignup: asBool(env.DISABLE_SIGNUP),

@@ -1,6 +1,11 @@
-import type { Request, RequestHandler } from "express";
+import type { RequestHandler } from "express";
 
 import { fileUpload } from "../middleware/fileUpload";
+import {
+  emailOf,
+  loginAccountRateLimit,
+  loginRateLimit,
+} from "../middleware/loginRateLimit";
 import { addressOf, createRateLimitMiddleware } from "../middleware/rateLimit";
 import { config } from "../config";
 import { emailField } from "./validators";
@@ -29,36 +34,23 @@ const signupRateLimit = createRateLimitMiddleware({
   identityFrom: addressOf,
 });
 
-const emailOf = (req: Request) =>
-  (req.body as { email?: unknown } | undefined)?.email;
-
-// Whoever knows the password is not guessing. The other answers never got to compare one.
-const wrongPassword = (status: number) => status === 401;
-
-// A few guesses at one account. Counted by address as well, or a stranger who keeps
-// guessing keeps the owner out too.
-const loginRateLimit = createRateLimitMiddleware({
+// Every email counts for what the service sends in a day, and nobody wants a mailbox full of
+// them. The mailbox is counted whether or not it has an account, or this would tell.
+const linkRateLimit = createRateLimitMiddleware({
   windowMs: config.rateLimit.signupWindowMs,
   max: config.rateLimit.signupMax,
-  keyPrefix: "login",
-  failClosed: true,
-  identityFrom: (req) => {
-    const email = emailOf(req);
-    return typeof email === "string" ? `${email} ${addressOf(req)}` : undefined;
-  },
-  countOnly: wrongPassword,
-});
-
-// The same account from everywhere together, because there are people with many
-// addresses. Somebody who has 20 of them can keep the owner out with this one, for as long
-// as the window lasts. Without it they could keep guessing.
-const loginAccountRateLimit = createRateLimitMiddleware({
-  windowMs: config.rateLimit.signupWindowMs,
-  max: 20 * config.rateLimit.signupMax,
-  keyPrefix: "login-account",
+  keyPrefix: "link",
   failClosed: true,
   identityFrom: emailOf,
-  countOnly: wrongPassword,
+});
+
+// Everybody on the same mobile network can share one address, so this allows more.
+const linkAddressRateLimit = createRateLimitMiddleware({
+  windowMs: config.rateLimit.signupWindowMs,
+  max: 4 * config.rateLimit.signupMax,
+  keyPrefix: "link-address",
+  failClosed: true,
+  identityFrom: addressOf,
 });
 
 // Redis can be away when a request looks for its session, and back when the limits ask.
@@ -90,6 +82,25 @@ router.post(
     check("password").isLength({ min: 6 }),
   ],
   authControllers.signup
+);
+
+router.post(
+  "/forgot-password",
+  [emailField()],
+  // First, so that whoever is stopped here does not use up what the mailbox gets.
+  linkAddressRateLimit,
+  linkRateLimit,
+  authControllers.forgotPassword
+);
+
+router.post(
+  "/reset-password",
+  needsSession,
+  [
+    check("token").isString().notEmpty(),
+    check("password").isString().isLength({ min: 6 }),
+  ],
+  authControllers.resetPassword
 );
 
 router.post(
