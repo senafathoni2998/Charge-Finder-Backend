@@ -5,8 +5,7 @@ import Station from "../../models/station";
 import User from "../../models/user";
 import Vehicle from "../../models/vehicle";
 import { possibleFreePorts } from "../free-ports";
-import { calculateBatteryStatus } from "../vehicle-battery-service";
-import { clampBatteryPercent } from "./battery";
+import { batteryLevel } from "../vehicle-battery-service";
 import { resolveId } from "./snapshot";
 import {
   recordChargingHistory,
@@ -28,23 +27,16 @@ const updateVehicleBatteryPercentage = async (
     return { ok: false };
   }
 
-  const normalizedPercent = clampBatteryPercent(batteryPercent);
-  const batteryStatus = calculateBatteryStatus(normalizedPercent);
+  const level = batteryLevel(batteryPercent);
   const options = session ? { session } : undefined;
 
   const result = await Vehicle.updateOne(
     { _id: resolvedVehicleId },
-    {
-      $set: {
-        batteryPercent: normalizedPercent,
-        batteryStatus,
-        lastBatteryUpdatedAt: new Date(),
-      },
-    },
+    { $set: level },
     options
   );
 
-  return { ok: result.matchedCount > 0, batteryPercent: normalizedPercent };
+  return { ok: result.matchedCount > 0, batteryPercent: level.batteryPercent };
 };
 
 export type VehicleChargingStatus = "IDLE" | "CHARGING";
@@ -61,7 +53,7 @@ const setVehicleChargingStatus = async (
   const options = session ? { session } : undefined;
   const result = await Vehicle.updateOne(
     { _id: vehicleId },
-    { $set: { chargingStatus, lastBatteryUpdatedAt: new Date() } },
+    { $set: { chargingStatus } },
     options
   );
 
@@ -80,7 +72,7 @@ const setActiveVehicleChargingStatus = async (
   const options = session ? { session } : undefined;
   const result = await Vehicle.updateOne(
     { owner: userId, active: true },
-    { $set: { chargingStatus, lastBatteryUpdatedAt: new Date() } },
+    { $set: { chargingStatus } },
     options
   );
 
@@ -98,7 +90,7 @@ const clearChargingStatusForUserVehicles = async (
   const options = session ? { session } : undefined;
   await Vehicle.updateMany(
     { owner: userId, chargingStatus: "CHARGING" },
-    { $set: { chargingStatus: "IDLE", lastBatteryUpdatedAt: new Date() } },
+    { $set: { chargingStatus: "IDLE" } },
     options
   );
 };

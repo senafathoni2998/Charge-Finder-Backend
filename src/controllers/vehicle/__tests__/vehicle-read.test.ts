@@ -3,10 +3,6 @@ import Vehicle from "../../../models/vehicle";
 import User from "../../../models/user";
 import HttpError from "../../../models/http-error";
 import { validationResult } from "express-validator";
-import {
-  refreshVehicleBatterySnapshot,
-  refreshVehicleBatterySnapshots,
-} from "../../../services/vehicle-battery-service";
 
 jest.mock("express-validator", () => ({
   validationResult: jest.fn(),
@@ -30,11 +26,6 @@ jest.mock("../../../models/user", () => {
     return { __esModule: true, default: UserMock };
 });
 
-jest.mock("../../../services/vehicle-battery-service", () => ({
-  refreshVehicleBatterySnapshot: jest.fn(),
-  refreshVehicleBatterySnapshots: jest.fn(),
-}));
-
 type MockResponse = {
   status: jest.Mock;
   json: jest.Mock;
@@ -53,8 +44,6 @@ const UserMock = User as unknown as jest.Mock & {
     findById: jest.Mock;
 };
 const validationResultMock = validationResult as unknown as jest.Mock;
-const refreshSnapshotMock = refreshVehicleBatterySnapshot as jest.Mock;
-const refreshSnapshotsMock = refreshVehicleBatterySnapshots as jest.Mock;
 
 describe("vehicle-read controllers", () => {
   beforeEach(() => {
@@ -62,8 +51,6 @@ describe("vehicle-read controllers", () => {
     VehicleMock.findById.mockReset();
     UserMock.findById.mockReset();
     validationResultMock.mockReset();
-    refreshSnapshotMock.mockReset();
-    refreshSnapshotsMock.mockReset();
 
     validationResultMock.mockReturnValue({ isEmpty: () => true });
   });
@@ -96,7 +83,7 @@ describe("vehicle-read controllers", () => {
         expect(next).toHaveBeenCalledWith(dbError);
     });
 
-    it("returns vehicles with refreshed battery data on success", async () => {
+    it("returns the vehicles on success", async () => {
         const req = { user: { id: "user-1" } };
         const res = buildRes();
         const next = jest.fn();
@@ -110,13 +97,9 @@ describe("vehicle-read controllers", () => {
             populate: jest.fn().mockResolvedValue({ vehicles: mockVehicles })
         });
 
-        const refreshedVehicles = [{ id: "v1", battery: 80 }, { id: "v2", battery: 90 }];
-        refreshSnapshotsMock.mockResolvedValue(refreshedVehicles);
-
         await getVehicles(req as any, res as any, next);
 
-        expect(refreshSnapshotsMock).toHaveBeenCalledWith([{ id: "v1" }, { id: "v2" }]);
-        expect(res.json).toHaveBeenCalledWith({ vehicles: refreshedVehicles });
+        expect(res.json).toHaveBeenCalledWith({ vehicles: [{ id: "v1" }, { id: "v2" }] });
     });
   });
 
@@ -187,45 +170,20 @@ describe("vehicle-read controllers", () => {
         expect(next.mock.calls[0][0].code).toBe(403);
       });
 
-      it("returns vehicle with refreshed battery data on success", async () => {
+      it("returns the vehicle on success", async () => {
         const req = { params: { vehicleId: "v1" }, user: { id: "u1" } };
         const res = buildRes();
-        const next = jest.fn();
 
-        const mockVehicleObj = { id: "v1", owner: "u1" };
-        const mockVehicle = {
+        const vehicle = { id: "v1", owner: "u1" };
+        VehicleMock.findById.mockResolvedValue({
             owner: "u1",
-            toObject: jest.fn().mockReturnValue(mockVehicleObj)
-        };
-        VehicleMock.findById.mockResolvedValue(mockVehicle);
-        
-        const refreshedVehicle = { ...mockVehicleObj, battery: 95 };
-        refreshSnapshotMock.mockResolvedValue(refreshedVehicle);
+            toObject: jest.fn().mockReturnValue(vehicle)
+        });
 
-        await getVehicleById(req as any, res as any, next);
+        await getVehicleById(req as any, res as any, jest.fn());
 
-        expect(refreshSnapshotMock).toHaveBeenCalledWith(mockVehicleObj);
         expect(res.status).toHaveBeenCalledWith(200);
-        expect(res.json).toHaveBeenCalledWith({ vehicle: refreshedVehicle });
-      });
-
-      it("returns original snapshot if refresh returns null", async () => {
-        const req = { params: { vehicleId: "v1" }, user: { id: "u1" } };
-        const res = buildRes();
-        const next = jest.fn();
-
-        const mockVehicleObj = { id: "v1", owner: "u1" };
-        const mockVehicle = {
-            owner: "u1",
-            toObject: jest.fn().mockReturnValue(mockVehicleObj)
-        };
-        VehicleMock.findById.mockResolvedValue(mockVehicle);
-        
-        refreshSnapshotMock.mockResolvedValue(null);
-
-        await getVehicleById(req as any, res as any, next);
-
-        expect(res.json).toHaveBeenCalledWith({ vehicle: mockVehicleObj });
+        expect(res.json).toHaveBeenCalledWith({ vehicle });
       });
   });
 });

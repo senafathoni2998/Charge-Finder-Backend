@@ -29,7 +29,7 @@ The frontend authenticates against this API using session cookies and subscribes
 **Reservations, trips & vehicles**
 - Connector-port reservations with booking-window rules, capacity/overlap enforcement, and availability lookups.
 - Range-aware trip planner: finds the fastest route, driving and charging together, with stops based on battery, buffer, detour, connector, and power constraints (stateless plan or saved trip). Distances are estimates: a straight line times 1.4.
-- Per-user vehicle garage (max 3) with active-vehicle selection and simulated idle battery drain.
+- Per-user vehicle garage (max 3) with active-vehicle selection. The battery level is what the driver last typed or a charge reached, with when that was.
 - Charging history as an immutable, denormalized record of every finished session, with what was delivered and what it cost, and the total of a month.
 - Prices per speed, and an optional service fee per session for fast and ultra fast charging. The fee is part of the ticket's price from the moment it is quoted.
 
@@ -321,12 +321,12 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
-| POST | `/api/vehicles/add-vehicle` | auth | Register a vehicle (max 3 per user; 201) |
-| PATCH | `/api/vehicles/update-vehicle` | owner | Update owned vehicle fields |
+| POST | `/api/vehicles/add-vehicle` | auth | Register a vehicle (max 3 per user; 201). Optional `batteryPercent` (0-100) is what is in the battery now |
+| PATCH | `/api/vehicles/update-vehicle` | owner | Update owned vehicle fields, `batteryPercent` included |
 | PATCH | `/api/vehicles/set-active-vehicle` | owner | Set the active vehicle (deactivates others) |
 | DELETE | `/api/vehicles/delete-vehicle` | owner | Delete an owned vehicle |
-| GET | `/api/vehicles/:vehicleId` | owner | A single owned vehicle (battery refreshed) |
-| GET | `/api/vehicles/` | auth | All vehicles owned by the caller (battery refreshed) |
+| GET | `/api/vehicles/:vehicleId` | owner | A single owned vehicle |
+| GET | `/api/vehicles/` | auth | All vehicles owned by the caller |
 
 ### Profile — `/api/profile`
 

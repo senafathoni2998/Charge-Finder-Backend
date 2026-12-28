@@ -2,10 +2,6 @@ import { validationResult } from "express-validator";
 
 import Vehicle from "../../models/vehicle";
 import User from "../../models/user";
-import {
-  refreshVehicleBatterySnapshot,
-  refreshVehicleBatterySnapshots,
-} from "../../services/vehicle-battery-service";
 import { asyncHandler } from "../../middleware/async-handler";
 import {
   ForbiddenError,
@@ -26,15 +22,11 @@ const getVehicles = asyncHandler(async (req, res) => {
   }
 
   const user = await User.findById(req.user.id).populate("vehicles");
-  const vehicleSnapshots = (user?.vehicles ?? []).map((vehicle: any) =>
+  const vehicles = (user?.vehicles ?? []).map((vehicle: any) =>
     vehicle.toObject({ getters: true })
   );
 
-  const refreshedVehicles = await refreshVehicleBatterySnapshots(
-    vehicleSnapshots
-  );
-
-  res.status(200).json({ vehicles: refreshedVehicles });
+  res.status(200).json({ vehicles });
 });
 
 /**
@@ -61,10 +53,7 @@ const getVehicleById = asyncHandler(async (req, res) => {
     throw new ForbiddenError("Not authorized to view this vehicle.");
   }
 
-  const vehicleSnapshot = vehicle.toObject({ getters: true });
-  const refreshedVehicle = await refreshVehicleBatterySnapshot(vehicleSnapshot);
-
-  res.status(200).json({ vehicle: refreshedVehicle ?? vehicleSnapshot });
+  res.status(200).json({ vehicle: vehicle.toObject({ getters: true }) });
 });
 
 export { getVehicles, getVehicleById };

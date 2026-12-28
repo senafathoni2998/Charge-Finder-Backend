@@ -2,11 +2,6 @@ export {};
 
 import { buildChargingTicketPayload } from "../payload";
 
-// Mock all dependencies
-jest.mock("../../vehicle-battery-service", () => ({
-  refreshVehicleBatterySnapshot: jest.fn((info) => Promise.resolve(info)),
-}));
-
 jest.mock("../../../models/station", () => ({
   __esModule: true,
   default: {
@@ -24,7 +19,6 @@ jest.mock("../../../models/vehicle", () => ({
 
 const Station = require("../../../models/station").default;
 const Vehicle = require("../../../models/vehicle").default;
-const { refreshVehicleBatterySnapshot } = require("../../vehicle-battery-service");
 
 describe("charging-ticket/payload", () => {
   beforeEach(() => {
@@ -162,7 +156,6 @@ describe("charging-ticket/payload", () => {
         }),
       };
       Vehicle.findById.mockResolvedValue(mockVehicle);
-      refreshVehicleBatterySnapshot.mockResolvedValue({ batteryPercent: 40 });
 
       const ticket = {
         id: "ticket-123",
@@ -207,29 +200,6 @@ describe("charging-ticket/payload", () => {
 
       expect(ticket.toObject).toHaveBeenCalledWith({ getters: true });
       expect((result as any).status).toBe("PAID");
-    });
-
-    it("calls refreshVehicleBatterySnapshot on vehicle info", async () => {
-      const mockVehicle = {
-        id: "vehicle-789",
-        batteryPercent: 50,
-        toObject: jest.fn().mockReturnValue({ id: "vehicle-789", batteryPercent: 50 }),
-      };
-      Vehicle.findById.mockResolvedValue(mockVehicle);
-      refreshVehicleBatterySnapshot.mockResolvedValue({
-        id: "vehicle-789",
-        batteryPercent: 55, // Updated
-      });
-
-      const ticket = {
-        id: "ticket-123",
-        vehicle: "vehicle-789",
-      };
-
-      const result = await buildChargingTicketPayload(ticket);
-
-      expect(refreshVehicleBatterySnapshot).toHaveBeenCalled();
-      expect(result!.vehicleInfo).toEqual({ id: "vehicle-789", batteryPercent: 55 });
     });
   });
 });

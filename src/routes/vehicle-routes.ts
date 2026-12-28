@@ -13,6 +13,7 @@ const carFields = (isNew: boolean) => [
     connectorTypeField("connector_type.*"),
     numberField("min_power", 0, 1000).optional(!isNew),
     numberField("batteryCapacity", 0, 1000).optional(),
+    numberField("batteryPercent", 0, 100).optional(),
 ];
 
 router.post(
