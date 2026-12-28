@@ -228,6 +228,17 @@ describe("a person's reservations", () => {
     expect((await reserve(other, station)).status).toBe(201);
   });
 
+  it("say when the station has closed since", async () => {
+    const [user, station] = [await makeUser(), await makeStation()];
+    await reserve(user, station);
+    const status = async () =>
+      (await call(getMyReservations, { user, query: {} })).body.reservations[0].station.status;
+    expect(await status()).toBe("AVAILABLE");
+
+    await Station.updateOne({ _id: station._id }, { status: "OFFLINE" });
+    expect(await status()).toBe("OFFLINE");
+  });
+
   it("start with the next one when only those to come are asked for", async () => {
     const [user, station] = [await makeUser(), await makeStation()];
     for (const slot of [[14, 15], [10, 11], [12, 13]] as [number, number][]) {

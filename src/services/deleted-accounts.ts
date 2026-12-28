@@ -12,7 +12,7 @@ const findDeletedAccounts = async () => {
     Reservation.distinct("user"),
     StationCheckIn.distinct("user", { reportedFrom: { $exists: true } }),
   ]);
-  const ids = [...new Set(owners.flat().map(String))];
+  const ids = [...new Set(owners.flat().filter(Boolean).map(String))];
 
   // After collecting them, so that somebody who signs up meanwhile is not in there.
   const present = await User.find({ _id: { $in: ids } }, { _id: 1 }).lean();

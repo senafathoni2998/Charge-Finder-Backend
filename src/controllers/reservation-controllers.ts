@@ -23,6 +23,9 @@ type SessionReq<P = Request["params"]> = Request<P> & {
 // Making one costs nothing, and all of them end up in one answer.
 const MAX_LISTED = 100;
 
+// The status is there because a station can close after somebody booked.
+const STATION_FIELDS = "name address status";
+
 const resolveSessionUser = (req: SessionReq) => {
   const user = req.user ?? req.session?.user;
   return {
@@ -174,7 +177,7 @@ const createReservation = async (
       )
     );
     await reservation.populate([
-      { path: "station", select: "name address" },
+      { path: "station", select: STATION_FIELDS },
       { path: "vehicle", select: "name" },
     ]);
 
@@ -223,7 +226,7 @@ const getMyReservations = async (
     reservations = await Reservation.find(filter)
       .sort({ startTime: upcoming ? 1 : -1 })
       .limit(MAX_LISTED)
-      .populate("station", "name address")
+      .populate("station", STATION_FIELDS)
       .populate("vehicle", "name")
       .lean();
   } catch (err) {
@@ -270,7 +273,7 @@ const getReservationById = async (
   let reservation;
   try {
     reservation = await Reservation.findById(reservationId)
-      .populate("station", "name address")
+      .populate("station", STATION_FIELDS)
       .populate("vehicle", "name")
       .lean();
   } catch (err) {
@@ -323,7 +326,7 @@ const cancelReservation = async (
   let reservation;
   try {
     reservation = await Reservation.findById(reservationId)
-      .populate("station", "name address")
+      .populate("station", STATION_FIELDS)
       .populate("vehicle", "name");
   } catch (err) {
     return next(

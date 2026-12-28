@@ -116,7 +116,7 @@ describe("buildReservationPayload", () => {
     const payload = buildReservationPayload(
       {
         _id: "r1",
-        station: { _id: "s1", name: "Hub", address: "Main St" },
+        station: { _id: "s1", name: "Hub", address: "Main St", status: "BUSY", notes: "-" },
         vehicle: { _id: "v1", name: "Tesla" },
         connectorType: "CCS2",
         startTime: at(minutes(30)),
@@ -126,7 +126,12 @@ describe("buildReservationPayload", () => {
       },
       NOW
     );
-    expect(payload.station).toEqual({ id: "s1", name: "Hub", address: "Main St" });
+    expect(payload.station).toEqual({
+      id: "s1",
+      name: "Hub",
+      address: "Main St",
+      status: "BUSY",
+    });
     expect(payload.vehicle).toEqual({ id: "v1", name: "Tesla" });
     expect(payload.effectiveStatus).toBe("ACTIVE");
     expect(payload.isPast).toBe(false);

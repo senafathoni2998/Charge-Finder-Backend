@@ -68,6 +68,17 @@ describe("what is left of accounts that are gone", () => {
     expect(await everything()).toBe(before);
   });
 
+  // It stopped at the first one, before it had deleted anything.
+  it("does not include something that says nobody's name", async () => {
+    await makeUser();
+    await leaveTraces(new Types.ObjectId());
+    const { insertedId } = await Trip.collection.insertOne({ user: null });
+
+    expect(await cleanDeletedAccounts({ really: true })).toEqual(FOUND);
+
+    expect(await Trip.exists({ _id: insertedId })).not.toBeNull();
+  });
+
   it("is deleted when asked to, and nothing of anybody else", async () => {
     const present = await makeUser();
     await leaveTraces(present._id);
