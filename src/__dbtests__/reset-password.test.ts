@@ -111,6 +111,15 @@ describe("asking for a new password", () => {
     expect(mails).toHaveLength(1);
   });
 
+  // Only an account gets as far as its email. An error there closes the connection, which
+  // gave away that there is one.
+  it("answers the same when the language is not text", async () => {
+    await makeAccount();
+    const body = { language: { toString: 1 } };
+    expect(await ask("siapa@example.test", body)).toEqual(await ask(EMAIL, body));
+    expect(mails).toHaveLength(1);
+  });
+
   it("does not let the time that it takes give away that there is one", async () => {
     await makeAccount();
     const order: string[] = [];
