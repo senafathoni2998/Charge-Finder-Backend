@@ -37,7 +37,7 @@ const saveDevice = asyncHandler(async (req, res) => {
   } catch {
     throw new ValidationError();
   }
-  await rememberDevice(req.user.id, { endpoint, keys: { p256dh, auth } }, languageOf(req));
+  await rememberDevice(req.user, { endpoint, keys: { p256dh, auth } }, languageOf(req));
   res.status(201).json({ message: "This device gets notifications now." });
 });
 

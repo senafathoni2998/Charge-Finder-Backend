@@ -358,7 +358,7 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 | Method | Path | Access | Description |
 |---|---|---|---|
 | GET | `/api/push/key` | auth | The key that a browser needs to accept our messages, or `null` while there are none |
-| POST | `/api/push/subscriptions` | auth | Sends them to this browser from now on: `endpoint` and `keys` as the browser gives them, and `language`. At most ten browsers per account |
+| POST | `/api/push/subscriptions` | auth | Sends them to this browser from now on: `endpoint` and `keys` as the browser gives them, and `language`. At most ten browsers per account, and each as long as somebody stays signed in there without opening the app |
 | DELETE | `/api/push/subscriptions` | auth | Not any more (`endpoint`) |
 
 ### Vehicles — `/api/vehicles`

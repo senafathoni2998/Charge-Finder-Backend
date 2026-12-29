@@ -84,7 +84,11 @@ afterEach(() => {
   config.appUrl = before.appUrl;
 });
 
-const save = (user: { _id: Types.ObjectId }, browser: Browser, over: object = {}) =>
+const save = (
+  user: { _id: Types.ObjectId; role?: string | null },
+  browser: Browser,
+  over: object = {},
+) =>
   call(saveDevice, { user, body: { ...browser.subscription, language: "id", ...over } });
 const devicesOf = (user: { _id: Types.ObjectId }) => PushSubscription.find({ user: user._id }).lean();
 /** What a browser got, in the order it came. */
@@ -170,6 +174,25 @@ describe("a device", () => {
     expect(await devicesOf(user)).toHaveLength(0);
     expect((await call(getWatch, { user, params })).body).toEqual({ available: false, until: null });
     expect((await call(watchStation, { user, params })).status).toBe(503);
+  });
+
+  // On a computer of somebody else, where they never signed out. After this long without
+  // them it asks for their password again, and it told about their car for years.
+  it.each([
+    ["user", 30],
+    ["admin", 1],
+  ])("of a %s is only remembered for %i days after the app was open", async (role, days) => {
+    const user = await makeUser({ role });
+    const phone = makeBrowser();
+    const daysLeft = async () => {
+      const [until] = await PushSubscription.distinct("expiresAt", { user: user._id });
+      return (Number(until) - Date.now()) / (24 * 60 * 60 * 1000);
+    };
+    await save(user, phone);
+    expect(await daysLeft()).toBeCloseTo(days, 2);
+    await PushSubscription.updateMany({}, { $set: { expiresAt: new Date(Date.now() + 1000) } });
+    await save(user, phone);
+    expect(await daysLeft()).toBeCloseTo(days, 2);
   });
 
   // Somebody else has it now, or that is what the change is about.
@@ -349,6 +372,14 @@ describe("waiting for a free port", () => {
 });
 
 describe("a browser that is not there any more", () => {
+  it("hears nothing when nobody has opened the app there for too long", async () => {
+    const { station, driver, phone } = await waiting();
+    await PushSubscription.updateMany({}, { $set: { expiresAt: new Date(Date.now() - 1000) } });
+    await leave(driver, station);
+    await settle();
+    expect(inboxOf(phone)).toEqual([]);
+  });
+
   it("is forgotten", async () => {
     const { station, driver, user } = await waiting();
     answer = 410;
@@ -415,9 +446,9 @@ describe("a charge", () => {
   });
 
   it("says nothing without a key", async () => {
-    config.push.privateKey = undefined;
     const user = await makeUser();
-    await PushSubscription.create({ user: user._id, language: "id", ...makeBrowser().subscription });
+    await save(user, makeBrowser());
+    config.push.privateKey = undefined;
     broadcastChargingProgress(`${user.id}:s1`, { type: "completed", completedTicket: { stationInfo } });
     await settle();
     expect(sent).toEqual([]);

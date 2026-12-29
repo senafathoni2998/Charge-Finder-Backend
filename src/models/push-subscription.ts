@@ -11,8 +11,13 @@ const pushSubscriptionSchema = new Schema(
       auth: { type: String, required: true },
     },
     language: { type: String, enum: ["en", "id"], default: "id" },
+    // As long as they stay signed in there without opening the app.
+    expiresAt: { type: Date, required: true },
   },
   { timestamps: true }
 );
+
+// MongoDB takes them away by itself.
+pushSubscriptionSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
 export default model("PushSubscription", pushSubscriptionSchema);

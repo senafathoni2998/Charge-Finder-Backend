@@ -1,3 +1,4 @@
+import type { Request } from "express";
 import type { ClientSession, Types } from "mongoose";
 
 import { config } from "../../config";
@@ -8,6 +9,7 @@ import User from "../../models/user";
 import { DEMO_USER } from "../../startup/data/demo-data";
 import { isDuplicateKeyError } from "../../utils/duplicate-key";
 import type { Language } from "../../utils/language";
+import { maxAgeFor } from "../account-session";
 import { publicKeyOf, sendTo, type PushDevice } from "./web-push";
 
 const MOST_DEVICES = 10;
@@ -25,16 +27,22 @@ export const canHear = async (user: string) =>
 export const pushKey = () =>
   config.push.privateKey ? publicKeyOf(config.push.privateKey) : null;
 
-/** Remembers a browser. Whoever had it before gets nothing there any more. */
+/**
+ * Remembers a browser. Whoever had it before gets nothing there any more.
+ *
+ * Not longer than they stay signed in there without using it. The app tells us again
+ * whenever it opens, and a computer where somebody forgot to sign out does not.
+ */
 export const rememberDevice = async (
-  user: string,
+  { id: user, role }: NonNullable<Request["user"]>,
   { endpoint, keys }: PushDevice,
   language: Language
 ) => {
+  const expiresAt = new Date(Date.now() + maxAgeFor(role));
   const save = () =>
     PushSubscription.updateOne(
       { endpoint },
-      { $set: { user, keys, language } },
+      { $set: { user, keys, language, expiresAt } },
       { upsert: true }
     );
   // The same browser twice at the same moment, from two tabs.
@@ -89,7 +97,7 @@ export const tell = async (
   const { privateKey: key } = config.push;
   if (!key) return;
   try {
-    const devices = await PushSubscription.find({ user }).lean();
+    const devices = await PushSubscription.find({ user, expiresAt: { $gt: new Date() } }).lean();
     const contact = config.appUrl ?? "";
     await Promise.all(
       devices.map(async (device) => {
