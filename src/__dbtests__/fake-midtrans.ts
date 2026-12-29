@@ -98,7 +98,7 @@ export const createFakeMidtrans = () => {
     set: (id: string, change: Partial<Order>) => {
       const order = orders.get(id);
       if (!order) throw new Error(`No order ${id}`);
-      Object.assign(order, { method: "qris", ...change });
+      Object.assign(order, { method: "credit_card", ...change });
     },
     order: (id: string) => orders.get(id),
     calls: (what?: string) => calls.filter((call) => !what || call.what === what),
