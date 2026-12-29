@@ -1,9 +1,10 @@
 import { Request, Response, NextFunction } from "express";
 import { validationResult } from "express-validator";
 
-import HttpError from "../../../models/http-error";
+import HttpError, { toHttpError } from "../../../models/http-error";
 import Station from "../../../models/station";
 import { quoteTicketAmount } from "../../../services/payment/pricing";
+import { onlyAtSamples } from "../../../services/real-stations";
 import { quoteRefusal } from "./shared";
 
 /**
@@ -31,9 +32,10 @@ const getTicketQuote = async (
 
   let station;
   try {
-    station = await Station.findById(stationId).select("pricing");
+    station = await Station.findById(stationId).select("pricing source");
+    if (station) onlyAtSamples(station);
   } catch (err) {
-    return next(new HttpError("Quoting a ticket failed, please try again.", 500));
+    return next(toHttpError(err, "Quoting a ticket failed, please try again."));
   }
 
   if (!station) {

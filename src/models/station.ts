@@ -1,6 +1,7 @@
 import { Schema, model } from "mongoose";
 
-export type Availability = "AVAILABLE" | "BUSY" | "OFFLINE";
+// Nobody tells us which ports of a real station are taken, so those are UNKNOWN or OFFLINE.
+export type Availability = "AVAILABLE" | "BUSY" | "OFFLINE" | "UNKNOWN";
 export const CONNECTOR_TYPES = ["CCS2", "Type2", "CHAdeMO"] as const;
 export type ConnectorType = (typeof CONNECTOR_TYPES)[number];
 
@@ -8,7 +9,8 @@ export type Connector = {
   type: ConnectorType;
   powerKW: number;
   ports: number; // total ports of this connector type
-  availablePorts: number; // currently available ports
+  /** Currently available ports. Only samples have it. */
+  availablePorts?: number;
 };
 
 export type StationPhoto = {
@@ -18,7 +20,8 @@ export type StationPhoto = {
 
 export type StationPricing = {
   currency: string;
-  perKwh: number;
+  /** Only left out at a real station whose price nobody wrote down. */
+  perKwh?: number;
   fastPerKwh?: number;
   ultraFastPerKwh?: number;
   fastServiceFee?: number;
@@ -27,8 +30,29 @@ export type StationPricing = {
   parkingFee?: string;
 };
 
+/** Where a real station comes from. */
+export type StationSource = {
+  /** Its number at Open Charge Map. */
+  id: number;
+  /** When somebody there last made sure of it. */
+  verifiedAt: Date;
+  /** Out of order, according to Open Charge Map. */
+  closed?: boolean;
+  /** No longer at Open Charge Map. Its page stays, for whoever kept the link. */
+  gone?: boolean;
+};
+
 export type Station = {
   id: string;
+  /**
+   * Only a station that is really there has one, and it is only here for information.
+   * All others are samples, to try buying a ticket and charging with.
+   */
+  source?: StationSource;
+  /** Who runs it. Only known of real stations. */
+  operator?: string;
+  /** Closed by an admin, whatever Open Charge Map says. Only used at real stations. */
+  closedByAdmin?: boolean;
   name: string;
   lat: number;
   lng: number;
@@ -70,7 +94,7 @@ const connectorSchema = new Schema(
     },
     powerKW: { type: Number, required: true },
     ports: { type: Number, required: true },
-    availablePorts: { type: Number, required: true },
+    availablePorts: { type: Number },
   },
   { _id: false }
 );
@@ -86,7 +110,7 @@ const stationPhotoSchema = new Schema(
 const stationPricingSchema = new Schema(
   {
     currency: { type: String, required: true },
-    perKwh: { type: Number, required: true },
+    perKwh: { type: Number },
     fastPerKwh: { type: Number, min: 0 },
     ultraFastPerKwh: { type: Number, min: 0 },
     // Asked once per session, on top of the price per kWh.
@@ -108,13 +132,30 @@ const pointSchema = new Schema(
   { _id: false }
 );
 
+const sourceSchema = new Schema(
+  {
+    id: { type: Number, required: true },
+    verifiedAt: { type: Date, required: true },
+    closed: { type: Boolean },
+    gone: { type: Boolean },
+  },
+  { _id: false }
+);
+
 const stationSchema = new Schema({
+  source: { type: sourceSchema, default: undefined },
+  operator: { type: String },
+  closedByAdmin: { type: Boolean },
   name: { type: String, required: true },
   lat: { type: Number, required: true },
   lng: { type: Number, required: true },
   address: { type: String, required: true },
   connectors: { type: [connectorSchema], required: true },
-  status: { type: String, enum: ["AVAILABLE", "BUSY", "OFFLINE"], required: true },
+  status: {
+    type: String,
+    enum: ["AVAILABLE", "BUSY", "OFFLINE", "UNKNOWN"],
+    required: true,
+  },
   lastUpdatedISO: { type: String, required: true },
   reopenedAt: { type: Date },
   photos: { type: [stationPhotoSchema], default: [], required: true },
@@ -149,6 +190,18 @@ const stationSchema = new Schema({
 // both insert the full catalogue. This makes the database the arbiter instead, so
 // the loser of that race gets E11000 rather than a duplicated station list.
 stationSchema.index({ name: 1, address: 1 }, { unique: true });
+stationSchema.index(
+  { "source.id": 1 },
+  { unique: true, partialFilterExpression: { "source.id": { $exists: true } } }
+);
+
+// Every query for a list has one of these in it. A driver should not be sent to a sample,
+// and nothing can be bought at a real station.
+export const REAL_STATIONS = {
+  "source.id": { $exists: true },
+  "source.gone": { $ne: true },
+};
+export const SAMPLE_STATIONS = { source: { $exists: false } };
 
 // The GeoJSON `location` is populated wherever stations are written:
 //   - admin create/update controllers (station-admin.ts) via toGeoPoint(lat, lng)

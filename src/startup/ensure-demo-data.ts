@@ -4,7 +4,7 @@ import User from "../models/user";
 import Vehicle from "../models/vehicle";
 import ChargingHistory from "../models/charging-history";
 import { DEMO_USER, DEMO_VEHICLES, DEMO_CHARGING_HISTORY } from "./data/demo-data";
-import StationModel from "../models/station";
+import StationModel, { SAMPLE_STATIONS } from "../models/station";
 import { config } from "../config";
 import { logger } from "../logger";
 
@@ -28,7 +28,7 @@ export async function ensureDemoData() {
     }
 
     // Get the first station for demo history references
-    const station = await StationModel.findOne().lean();
+    const station = await StationModel.findOne(SAMPLE_STATIONS).lean();
 
     // Create demo user
     const hashedPassword = await bcrypt.hash(DEMO_USER.password, 12);

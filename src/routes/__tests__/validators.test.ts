@@ -267,3 +267,17 @@ describe("what can be emptied", () => {
     expect(await refuses(route, field, value)).toBe(false);
   });
 });
+
+describe("the kind of stations for a trip", () => {
+  const plan = ["POST", "trips", "/plan"] as const;
+
+  // A list with "real" in it went through, and was then planned along samples.
+  it.each(["demo", "", ["real"], { $ne: null }])("refuses %p", async (value) => {
+    expect(await refuses(plan, "kind", value)).toBe(true);
+  });
+
+  // An older page does not send it.
+  it.each(["real", "sample", undefined])("accepts %p", async (value) => {
+    expect(await refuses(plan, "kind", value)).toBe(false);
+  });
+});

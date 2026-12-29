@@ -133,6 +133,7 @@ export const API_ADDRESSES: ReadonlySet<string> = new Set([
   "/api/stations/:id/active-ticket",
   "/api/stations/:id/availability",
   "/api/stations/:id/check-ins",
+  "/api/stations/:id/closed",
   "/api/stations/:id/quote",
   "/api/stations/:id/reviews",
   "/api/stations/:id/reviews/:id",

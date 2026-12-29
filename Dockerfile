@@ -22,6 +22,8 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
 COPY --from=builder /app/dist ./dist
+# The real stations, for dist/scripts/import-real-stations.js.
+COPY data ./data
 
 # Whoever breaks into the app should not be root in here as well. Uploaded photos are
 # the only thing that it writes. A new volume takes over the owner of this folder.

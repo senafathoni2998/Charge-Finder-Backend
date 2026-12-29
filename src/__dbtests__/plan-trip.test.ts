@@ -1,8 +1,20 @@
-import { planTripHandler } from "../controllers/trip-controllers";
+import { planTripHandler, saveTrip } from "../controllers/trip-controllers";
+import Station from "../models/station";
+import Trip from "../models/trip";
+import { forgetRealStations } from "../services/real-stations";
 import type { TripPlan } from "../services/trip-planner-service";
-import { call, connector, makeStation, makeUser, useTestDatabase } from "./helpers";
+import {
+  call,
+  connector,
+  makeRealStation,
+  makeStation,
+  makeUser,
+  useTestDatabase,
+} from "./helpers";
 
 useTestDatabase();
+
+afterEach(forgetRealStations);
 
 // 330 km by road along the equator, with one stop needed on the way.
 const KM_PER_DEGREE = 111.195 * 1.4;
@@ -82,4 +94,69 @@ it("does not pass by a station with a middling score", async () => {
   await stationAt(200, { name: "Fast", connectors: [connector("CCS2", 4, 4, 200)], trustScore: 40, trustSampleCount: 9 });
   await stationAt(190, { name: "Good" });
   expect((await plan()).stops.map(({ station }) => station.name)).toEqual(["Fast"]);
+});
+
+describe("a trip along stations that are really there", () => {
+  const real = (east: number, over: Record<string, unknown> = {}) =>
+    makeRealStation({ ...place(east), ...over });
+  const named = async (over: Record<string, unknown> = {}) =>
+    (await plan({ kind: "real", ...over })).stops.map(({ station }) => station.name);
+
+  it("never stops at a sample, or at one that is closed or gone", async () => {
+    await stationAt(200, { name: "Sample", connectors: [connector("CCS2", 4, 4, 150)] });
+    await real(195, { name: "Closed", status: "OFFLINE" });
+    expect(await plan({ kind: "real" })).toMatchObject({ feasible: false });
+
+    forgetRealStations();
+    await real(190, { name: "Open", connectors: [{ type: "CCS2", powerKW: 50, ports: 1 }] });
+    expect(await named()).toEqual(["Open"]);
+  });
+
+  it("is only planned for an app that knows them", async () => {
+    await real(200, { name: "Real" });
+    expect(await plan()).toMatchObject({ feasible: false });
+    expect(await plan({ kind: "sample" })).toMatchObject({ feasible: false });
+    expect(await named()).toEqual(["Real"]);
+  });
+
+  it("says who runs each of them, also when it is saved", async () => {
+    await real(200, { name: "Real", operator: "Voltron" });
+    expect((await plan({ kind: "real" })).stops[0].station).toMatchObject({
+      name: "Real",
+      operator: "Voltron",
+    });
+
+    const { status } = await call(saveTrip, {
+      user: await makeUser(),
+      body: { origin: place(0), destination: place(330), rangeKm: 300, kind: "real" },
+    });
+    expect(status).toBe(201);
+    expect((await Trip.findOne().lean())?.stops).toMatchObject([
+      { name: "Real", operator: "Voltron" },
+    ]);
+  });
+
+  // A thousand around Jakarta reach no further than 75 km. Taking the nearest ones to both
+  // ends would leave out everything in between.
+  it("knows the ones in the middle, however many there are at both ends", async () => {
+    const crowd = (east: number, from: number) =>
+      Array.from({ length: 1000 }, (_, i) => {
+        const { lat, lng } = place(east + (i % 50) / 10);
+        return {
+          name: `SPKLU ${from + i}`,
+          address: "Jl. Nyata 1",
+          lat,
+          lng,
+          location: { type: "Point" as const, coordinates: [lng, lat] },
+          connectors: [{ type: "CCS2" as const, powerKW: 120, ports: 2 }],
+          status: "UNKNOWN" as const,
+          lastUpdatedISO: "2026-11-12T00:00:00.000Z",
+          pricing: { currency: "IDR" },
+          source: { id: 10_000 + from + i, verifiedAt: new Date("2026-11-12") },
+        };
+      });
+    await Station.insertMany([...crowd(0, 0), ...crowd(425, 1000)]);
+    await real(225, { name: "Middle" });
+    expect(await named({ destination: place(430) })).toEqual(["Middle"]);
+  });
 });

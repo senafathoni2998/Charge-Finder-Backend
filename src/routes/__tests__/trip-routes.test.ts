@@ -35,8 +35,8 @@ describe("trip-routes", () => {
     const layer = routeLayers().find(
       (l: any) => l.route.path === "/plan" && l.route.methods.post
     );
-    // 14 check() validators + 1 handler — exact so a dropped validator is caught.
-    expect(layer.route.stack.length).toBe(15);
+    // 15 check() validators + 1 handler — exact so a dropped validator is caught.
+    expect(layer.route.stack.length).toBe(16);
   });
 
   it("registers POST /plan and POST / as distinct routes", () => {

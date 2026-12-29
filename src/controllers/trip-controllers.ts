@@ -3,10 +3,11 @@ import { validationResult } from "express-validator";
 import mongoose from "mongoose";
 
 import HttpError from "../models/http-error";
-import Station from "../models/station";
+import Station, { SAMPLE_STATIONS } from "../models/station";
 import Vehicle from "../models/vehicle";
 import Trip from "../models/trip";
 import { haversineKm, isValidLatLng, type LatLng } from "../utils/geo";
+import { realStations } from "../services/real-stations";
 import {
   planTrip,
   deriveRangeKm,
@@ -199,6 +200,7 @@ const toPlanStation = (doc: Record<string, unknown>): PlanStation => ({
   id: String(doc._id),
   name: typeof doc.name === "string" ? doc.name : undefined,
   address: typeof doc.address === "string" ? doc.address : undefined,
+  operator: typeof doc.operator === "string" ? doc.operator : undefined,
   lat: doc.lat as number,
   lng: doc.lng as number,
   connectors: Array.isArray(doc.connectors)
@@ -225,13 +227,19 @@ const geoNearWithin = (center: LatLng, radiusKm: number, limit: number) =>
         maxDistance: radiusKm * 1000,
         // Whoever follows the plan would arrive there with an empty battery. One that is
         // full at the moment stays: by the time they are there, it need not be.
-        query: { status: { $ne: "OFFLINE" } },
+        query: { ...SAMPLE_STATIONS, status: { $ne: "OFFLINE" } },
       },
     },
     { $limit: limit },
   ]) as unknown as Promise<Record<string, unknown>[]>;
 
-// Fetches candidate stations along the corridor via the 2dsphere index. Because $geoNear
+/** All of them, because the planner leaves out what is too far off by itself. */
+const openRealStations = async (): Promise<PlanStation[]> =>
+  (await realStations())
+    .filter(({ status }) => status !== "OFFLINE")
+    .map((station) => toPlanStation(station));
+
+// Fetches candidate samples along the corridor via the 2dsphere index. Because $geoNear
 // returns nearest-first and $limit keeps the nearest, anchoring on a single point would
 // silently drop the *farthest* corridor stations — exactly the range-critical first/last
 // hops. So we anchor on BOTH endpoints (each query radius covers the whole corridor) and
@@ -312,11 +320,13 @@ const runPlan = async (
   const stations =
     haversineKm(inputs.origin, inputs.destination) === 0
       ? []
-      : await fetchCorridorStations(
-          inputs.origin,
-          inputs.destination,
-          inputs.maxDetourKm
-        );
+      : req.body?.kind === "real"
+        ? await openRealStations()
+        : await fetchCorridorStations(
+            inputs.origin,
+            inputs.destination,
+            inputs.maxDetourKm
+          );
 
   const plan = planTrip(
     {
@@ -343,7 +353,8 @@ const runPlan = async (
  * @authentication Required.
  * @body origin{lat,lng}, destination{lat,lng}, and either vehicleId or rangeKm; optional
  *   startBatteryPercent, bufferPercent, chargeToPercent, minPowerKW, maxDetourKm,
- *   connectorTypes[], efficiencyKwhPer100Km.
+ *   connectorTypes[], efficiencyKwhPer100Km. With kind "real" it stops at stations that are
+ *   really there, otherwise at samples.
  */
 const planTripHandler = async (
   req: SessionReq,
@@ -431,6 +442,7 @@ const saveTrip = async (req: SessionReq, res: Response, next: NextFunction) => {
           : undefined,
         name: s.station.name,
         address: s.station.address,
+        operator: s.station.operator,
         lat: s.station.lat,
         lng: s.station.lng,
         connectorType: s.connectorType,

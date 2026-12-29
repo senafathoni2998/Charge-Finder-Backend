@@ -20,6 +20,7 @@ The frontend authenticates against this API using session cookies and subscribes
 - Multipart profile-image upload with MIME/size validation; replaced images are cleaned up on disk.
 
 **Stations & charging**
+- Two kinds of stations. The real ones in Indonesia come from [Open Charge Map](https://openchargemap.org) and are only here for information: where they are, who runs them, their connectors and price, and what drivers report. The samples are there to try buying a ticket, reserving and charging with, and do not exist.
 - Public station discovery with geospatial proximity search (`$geoNear` over a 2dsphere index), distance sorting, and Redis-cached reads.
 - Full simulated charging lifecycle — request ticket, start, live progress, complete, cancel — with atomic connector-port accounting to prevent overbooking.
 - Server-driven progress: a 5-second timer advances each in-progress session, updates vehicle battery, auto-finalizes at 100%, and pushes updates over WebSocket.
@@ -36,7 +37,7 @@ The frontend authenticates against this API using session cookies and subscribes
 - Zod-validated, fail-fast configuration.
 - Custom Redis-backed per-route rate limiting (fail-open), with stricter limits on signing up, signing in and changing a password.
 - Fail-closed CORS allowlist, hand-rolled security headers (nosniff, frame-deny, HSTS in prod), and 100 kB JSON body cap.
-- Idempotent startup seeding (admin bootstrap, 14 mock stations, optional demo data).
+- Idempotent startup seeding (admin bootstrap, 14 sample stations, optional demo data).
 
 ## Tech Stack
 
@@ -99,6 +100,8 @@ src/
 │   ├── reservation-service.ts
 │   ├── station-review-service.ts
 │   ├── station-cache.ts
+│   ├── real-stations.ts   # Stations that are really there: the list, and what they refuse
+│   ├── open-charge-map.ts # Turns the export of Open Charge Map into data/spklu.json
 │   ├── place-search.ts    # Places by name, addresses by place (Nominatim)
 │   ├── password-reset.ts  # Links for a new password, sent with email.ts (Resend)
 │   ├── vehicle-battery-service.ts
@@ -113,6 +116,7 @@ src/
 ├── scripts/               # One-off migrations and clean-ups
 ├── utils/                 # geo helpers, mongo-uri builder, image paths
 └── types/                 # Ambient type augmentation (session shape, etc.)
+data/spklu.json            # The real stations, one per line
 ```
 
 ## Getting Started
@@ -266,14 +270,15 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
-| GET | `/api/stations` | public | List stations; with `lat`+`lng` uses proximity sort + `distanceKm`; adds `isChargingHere` when a session is present. `connectorTypes=CCS2,Type2` keeps the nearest ones with one of those plugs |
-| GET | `/api/stations/:stationId` | public | Station detail (cached); session-aware |
+| GET | `/api/stations` | public | List stations; with `lat`+`lng` uses proximity sort + `distanceKm`; adds `isChargingHere` when a session is present. `connectorTypes=CCS2,Type2` keeps the nearest ones with one of those plugs. Samples, unless `kind=real` asks for the stations that are really there: all of them within `radiusKm`, and `lat`+`lng` are required |
+| GET | `/api/stations/:stationId` | public | Station detail (cached); session-aware. Only a real station has a `source`. It has no `availablePorts`, its `status` is `UNKNOWN` or `OFFLINE`, and `pricing.perKwh` is left out when nobody knows it |
 | GET | `/api/stations/:stationId/reviews` | public | Paginated reviews + summary (`limit`, `offset`) |
 | GET | `/api/stations/:stationId/check-ins` | public | What drivers found in the last 7 days: everybody once, without names, places or notes |
 | POST | `/api/stations/add-station` | admin | Create a station |
-| PATCH | `/api/stations/update-station` | admin | Update a station |
+| PATCH | `/api/stations/update-station` | admin | Update a station. Real ones are refused (409), the same as in `delete-station`: they are corrected at Open Charge Map |
+| PATCH | `/api/stations/:stationId/closed` | admin | Close a real station, or open it again, with `closed`. An import leaves it closed |
 | DELETE | `/api/stations/delete-station` | admin | Delete a station and cancel the reservations there that are not over yet. Refused (409) while somebody is charging at it |
-| POST | `/api/stations/request-ticket` | auth | Create a `REQUESTED` charging ticket with a fixed price. `ticketKwh` is required, and sold by the tenth. `expectedAmountIdr` is the price the caller was shown. Replaces the caller's unused ticket for this station. 409 when that is not the price any more, when the station is offline or has no usable price, while the caller is charging there, or when they hold a paid ticket for it |
+| POST | `/api/stations/request-ticket` | auth | Create a `REQUESTED` charging ticket with a fixed price. `ticketKwh` is required, and sold by the tenth. `expectedAmountIdr` is the price the caller was shown. Replaces the caller's unused ticket for this station. 409 when that is not the price any more, when the station is offline or has no usable price, while the caller is charging there, or when they hold a paid ticket for it. Always 409 at a real station, and so are a quote and a reservation |
 | POST | `/api/stations/start-charging` | auth | Start charging on a ticket; ticket, port and car change in one transaction; broadcasts `started`. One running session per account (409). The connector must be on the car (422). Optional `batteryPercent` (0-100) is the starting level and is saved to the car. A session takes at least 30 seconds |
 | PATCH | `/api/stations/charging-progress` | auth | Recompute progress; auto-finalizes at 100%; broadcasts `progress`/`completed` |
 | POST | `/api/stations/complete-charging` | auth | Finalize as `COMPLETED` once its time is up, 409 before that (or cancel at any time with `cancel:true`); broadcasts `completed` |
@@ -299,7 +304,7 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
-| POST | `/api/trips/plan` | auth | Compute a range-aware charging-stop plan (stateless). Avoids stations that drivers report as not working, and says so with the stop when there is no other way |
+| POST | `/api/trips/plan` | auth | Compute a range-aware charging-stop plan (stateless). Avoids stations that drivers report as not working, and says so with the stop when there is no other way. Stops at samples, unless `kind` is `real` |
 | POST | `/api/trips/` | auth | Compute and **save** a plan (feasible plans only; 201) |
 | GET | `/api/trips/` | auth | Caller's saved trips, newest first |
 | GET | `/api/trips/:tripId` | owner | A single saved trip |
@@ -399,6 +404,8 @@ Every test file makes a database of its own with a random name (`cf_test_...`) a
 | `backfill:battery-capacity` | `ts-node --files src/scripts/backfill-battery-capacity.ts` | One-off: set default vehicle battery capacity (arg or `BATTERY_CAPACITY_DEFAULT`; accepts a number or `'null'`) |
 | `backfill:station-location` | `ts-node --files src/scripts/backfill-station-location.ts` | One-off: populate GeoJSON `location` on stations and sync the 2dsphere index |
 | `clean:deleted-accounts` | `ts-node --files src/scripts/clean-deleted-accounts.ts` | One-off: delete what earlier versions left behind of deleted accounts. Only counts, unless called with `-- --delete`. Make a backup first |
+| `stations:collect` | `ts-node --files src/scripts/collect-real-stations.ts` | Make `data/spklu.json` again from a newer [export](https://github.com/openchargemap/ocm-export) of Open Charge Map: `-- <its folder data> <its date>` |
+| `stations:import` | `ts-node --files src/scripts/import-real-stations.ts` | Put the stations of that file on the map, or bring them up to date. Only counts, unless called with `-- --write`. Run it after every release with a new file. With `--remove` it takes them all away again: do that before going back to a version from before there were real stations, because that one would sell tickets there |
 
 In the Docker image, which has no TypeScript, the same scripts are `node dist/scripts/<name>.js`.
 
@@ -458,4 +465,4 @@ GitHub Actions provides two workflows:
 
 ## License
 
-ISC.
+ISC. The stations in `data/spklu.json` are from [Open Charge Map](https://openchargemap.org) and its contributors, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Whoever shows them has to say so.

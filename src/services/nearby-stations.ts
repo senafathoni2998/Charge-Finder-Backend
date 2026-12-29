@@ -1,5 +1,5 @@
 import { config } from "../config";
-import Station, { type ConnectorType } from "../models/station";
+import Station, { SAMPLE_STATIONS, type ConnectorType } from "../models/station";
 import { haversineKm, type LatLng } from "../utils/geo";
 import { addDemoStations } from "./demo-stations";
 import {
@@ -12,7 +12,7 @@ import {
 // This is a public endpoint, so both have an end. The radius is far past any distance
 // that somebody would drive to charge.
 const MAX_NEARBY_STATIONS = 300;
-const MAX_NEARBY_RADIUS_KM = 500;
+export const MAX_NEARBY_RADIUS_KM = 500;
 
 type NearbyStation = LatLng & { _id: unknown };
 
@@ -26,7 +26,10 @@ const stationsAround = ({ center, radiusKm, plugs }: NearbyCell) =>
         spherical: true,
         ...(radiusKm !== null ? { maxDistance: radiusKm * 1000 } : {}),
         // Here, and not in the app. A city has more stations than the list holds.
-        ...(plugs.length ? { query: { "connectors.type": { $in: plugs } } } : {}),
+        query: {
+          ...SAMPLE_STATIONS,
+          ...(plugs.length ? { "connectors.type": { $in: plugs } } : {}),
+        },
       },
     },
     { $limit: MAX_NEARBY_STATIONS },
@@ -44,7 +47,8 @@ const stationsAround = ({ center, radiusKm, plugs }: NearbyCell) =>
   ]);
 
 /**
- * The stations nearest to a place, with how far each of them is.
+ * The samples nearest to a place, with how far each of them is. For stations that are
+ * really there see real-stations.ts.
  *
  * Everybody in the same cell shares one entry in the cache. What is in it has to be
  * enough for all of them, so the selection for one person comes after that: how far they

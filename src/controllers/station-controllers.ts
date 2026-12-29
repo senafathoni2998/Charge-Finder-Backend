@@ -2,6 +2,7 @@ export {
   addStation,
   updateStation,
   deleteStation,
+  setStationClosed,
 } from "./station/station-admin";
 export {
   requestChargingTicket,

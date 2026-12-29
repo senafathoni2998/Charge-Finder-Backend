@@ -5,6 +5,7 @@ import StationCheckIn from "../models/station-check-in";
 import { isDuplicateKeyError } from "../utils/duplicate-key";
 import { haversineKm } from "../utils/geo";
 import { logger } from "../logger";
+import { forgetRealStations } from "./real-stations";
 import {
   CHECK_IN_OUTCOMES,
   MIN_CONFIDENT_SAMPLES,
@@ -214,12 +215,13 @@ export const recomputeStationTrust = async (
 
   let trust: TrustResult;
   let reportedBroken: boolean;
+  let isReal: boolean;
   try {
     // Only the scoring window is read — older rows contribute a weight under 1%
     // and there is no reason to pull a year of history to ignore it.
     const since = new Date(now.getTime() - TRUST_WINDOW_MS);
     const [station, checkIns] = await Promise.all([
-      Station.findById(stationId, { reopenedAt: 1 }).lean(),
+      Station.findById(stationId, { reopenedAt: 1, source: 1 }).lean(),
       StationCheckIn.find(
         { station: stationId, createdAt: { $gte: since } },
         { user: 1, outcome: 1, createdAt: 1 },
@@ -230,6 +232,7 @@ export const recomputeStationTrust = async (
     trust = computeTrust(checkIns as unknown as TrustInput[], now.getTime());
     const thisWeek = checkIns.filter(({ createdAt }) => createdAt >= recentSince(now));
     reportedBroken = openReports(thisWeek, station?.reopenedAt).broken;
+    isReal = Boolean(station?.source);
   } catch (err) {
     logger.error({ err, stationId }, "Failed to recompute station trust");
     return empty;
@@ -244,6 +247,7 @@ export const recomputeStationTrust = async (
       reportedBroken,
       trustUpdatedAt: now,
     });
+    if (isReal) forgetRealStations();
   } catch (err) {
     logger.error({ err, stationId }, "Failed to persist station trust");
   }

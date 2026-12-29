@@ -9,6 +9,8 @@ export const ROAD_FACTOR = 1.4;
 
 // Only used to compare one route with another.
 const SPEED_KMH = 60;
+// Most cars here do not take more than this, whatever the charger could give.
+const MOST_KW = 150;
 // Leaving the road, plugging in and paying.
 const STOP_HOURS = 10 / 60;
 // For a stop where drivers say that one cannot charge. So long that a route only has one
@@ -33,6 +35,8 @@ export type PlanStation = {
   id: string;
   name?: string;
   address?: string;
+  /** Who runs it, when it is a real one. */
+  operator?: string;
   lat: number;
   lng: number;
   connectors: PlanStationConnector[];
@@ -58,6 +62,7 @@ export type PlanStop = {
     id: string;
     name?: string;
     address?: string;
+    operator?: string;
     lat: number;
     lng: number;
   } & Partial<PlanStationTrust>;
@@ -269,7 +274,8 @@ export const planTrip = (
           const missing = chargeToPercent - (battery - percentFor(km));
           hours +=
             (isUnreliable(next.stop.station) ? UNRELIABLE_STOP_HOURS : STOP_HOURS) +
-            ((Math.max(0, missing) / 100) * batteryKwh) / next.stop.connector.powerKW;
+            ((Math.max(0, missing) / 100) * batteryKwh) /
+              Math.min(next.stop.connector.powerKW, MOST_KW);
         }
         if (hours < next.hours) {
           next.hours = hours;
@@ -320,6 +326,7 @@ export const planTrip = (
         id: station.id,
         name: station.name,
         address: station.address,
+        operator: station.operator,
         lat: station.lat,
         lng: station.lng,
         ...station.trust,
