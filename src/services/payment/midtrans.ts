@@ -1,8 +1,8 @@
 import { config } from "../../config";
 
 /**
- * Talks to the test mode of Midtrans, the only one that config.ts lets us reach. No real
- * money can move there, and a real key is refused.
+ * Talks to the test mode of Midtrans, the only one that config.ts lets us reach. A real key
+ * is refused there, and no card is charged.
  * https://docs.midtrans.com/reference/backend-integration
  */
 const ANSWER_WITHIN_MS = 10_000;
@@ -71,8 +71,10 @@ export const openPage = async (order: {
           name: order.item.name.slice(0, 50),
         },
       ],
-      // Only what Midtrans can give back by itself. It cannot do that with a bank transfer.
-      enabled_payments: ["credit_card", "gopay", "shopeepay", "other_qris"],
+      // Nothing with a QR code or an account number. Those of the test mode can also exist for
+      // real, and whoever pays one from a real wallet or bank loses that money.
+      // https://docs.midtrans.com/docs/testing-payment-on-sandbox
+      enabled_payments: ["credit_card"],
       callbacks: { finish: order.backTo },
       expiry: {
         start_time: inJakarta(order.from),

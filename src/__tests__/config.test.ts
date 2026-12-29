@@ -62,7 +62,7 @@ describe("VAPID_PRIVATE_KEY", () => {
 describe("payments", () => {
   const KEY = { MIDTRANS_SERVER_KEY: "SB-Mid-server-x", APP_URL: "https://app.test" };
 
-  // Whatever the key is, there is no real money behind these addresses.
+  // Whatever the key is, no card is charged behind these addresses.
   it("only ever go to the test mode of Midtrans", () => {
     expect(configWith(KEY).midtrans).toEqual({
       serverKey: "SB-Mid-server-x",

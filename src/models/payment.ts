@@ -21,7 +21,7 @@ const paymentSchema = new Schema(
     /** The page to pay on. */
     url: { type: String },
     expiresAt: { type: Date, required: true },
-    /** As Midtrans calls it: "qris", "gopay", "credit_card". */
+    /** As Midtrans calls it: "credit_card". */
     method: { type: String },
     paidAt: { type: Date },
     refundReason: { type: String },

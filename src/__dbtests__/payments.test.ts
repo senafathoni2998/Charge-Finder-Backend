@@ -126,8 +126,8 @@ describe("buying a ticket", () => {
       item_details: [
         { id: String(payment.ticket), price: 50_000, quantity: 1, name: "20 kWh, Rest Area KM 57" },
       ],
-      // Midtrans can give the money back for each of these by itself.
-      enabled_payments: ["credit_card", "gopay", "shopeepay", "other_qris"],
+      // No QR code: one of the test mode can also be paid from a real wallet.
+      enabled_payments: ["credit_card"],
       callbacks: { finish: `https://app.example.test/station/${station.id}` },
       expiry: {
         start_time: expect.stringMatching(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \+0700$/),
@@ -222,7 +222,7 @@ describe("a ticket", () => {
     const { user, station } = await scene();
     await buy(user, station);
     const [payment] = await paymentsOf(station);
-    midtrans.set(orderOf(payment), { status: "settlement", method: "gopay" });
+    midtrans.set(orderOf(payment), { status: "settlement" });
 
     const { status, body } = await start(user, station);
     expect(status).toBe(200);
@@ -233,7 +233,7 @@ describe("a ticket", () => {
     await call(cancelCharging, { user, body: { stationId: station.id } });
     expect(await ChargingHistory.findOne({ user: user._id }).lean()).toMatchObject({
       amountIdr: 50_000,
-      paymentMethod: "gopay",
+      paymentMethod: "credit_card",
     });
     // Stopping halfway gives nothing back, as before.
     expect(midtrans.calls("refund")).toHaveLength(0);
@@ -247,7 +247,7 @@ describe("a ticket", () => {
 
     expect(await active(user, station)).toMatchObject({
       status: "PAID",
-      payment: { status: "PAID", method: "qris" },
+      payment: { status: "PAID", method: "credit_card" },
     });
   });
 
@@ -283,7 +283,7 @@ describe("a message from Midtrans", () => {
     expect(await ticketOf(user)).toMatchObject({ status: "PAID" });
     const known = await paymentsOf(station);
     expect(known).toEqual([
-      expect.objectContaining({ status: "PAID", method: "qris", paidAt: expect.any(Date) }),
+      expect.objectContaining({ status: "PAID", method: "credit_card", paidAt: expect.any(Date) }),
     ]);
 
     expect(await notify(order)).toMatchObject({ status: 200 });
@@ -425,7 +425,7 @@ describe("the money goes back", () => {
   // It was not settled yet, and then there is nothing to give back.
   it("by letting go of a card that has not been charged yet", async () => {
     const { user, station, order } = await paid();
-    midtrans.set(order, { status: "capture", method: "credit_card" });
+    midtrans.set(order, { status: "capture" });
     expect((await cancel(user, station)).body.refund).toBe("DONE");
     expect(midtrans.calls("cancel")).toHaveLength(1);
     expect(refundOf(order)).toHaveLength(0);
