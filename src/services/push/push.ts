@@ -13,6 +13,9 @@ import { maxAgeFor } from "../account-session";
 import { publicKeyOf, sendTo, type PushDevice } from "./web-push";
 
 const MOST_DEVICES = 10;
+// The service of a browser can take some seconds to know its new address, and says until
+// then that nobody is there. Whoever told us about it less than this ago is.
+const KNOWN_AFTER_MS = 60_000;
 
 export const isPushOn = () => Boolean(config.push.privateKey);
 
@@ -105,7 +108,10 @@ export const tell = async (
         const keys = device.keys as PushDevice["keys"];
         const text = JSON.stringify(news(language));
         const outcome = await sendTo({ endpoint, keys }, text, { key, contact, ttlSeconds });
-        if (outcome === "gone") await PushSubscription.deleteOne({ _id });
+        if (outcome === "gone") {
+          const updatedAt = { $lt: new Date(Date.now() - KNOWN_AFTER_MS) };
+          await PushSubscription.deleteOne({ _id, updatedAt });
+        }
       })
     );
   } catch (err) {

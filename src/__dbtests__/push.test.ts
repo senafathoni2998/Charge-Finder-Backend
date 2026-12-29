@@ -94,8 +94,17 @@ const devicesOf = (user: { _id: Types.ObjectId }) => PushSubscription.find({ use
 /** What a browser got, in the order it came. */
 const inboxOf = ({ subscription, read }: Browser) =>
   sent.filter(({ endpoint }) => endpoint === subscription.endpoint).map(({ body }) => read(body));
-/** The news is sent without anybody waiting for it. */
-const settle = () => new Promise((resolve) => setTimeout(resolve, 150));
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** The news is sent without anybody waiting for it, so this looks until it is so. */
+const until = async (isSo: () => unknown) => {
+  const from = Date.now();
+  while (!(await isSo()) && Date.now() - from < 10_000) await sleep(20);
+};
+/** Until this many messages are sent, and a moment longer: there may be one too many. */
+const settle = async (messages = 0) => {
+  await until(() => sent.length >= messages);
+  await sleep(150);
+};
 
 describe("a device", () => {
   it("is told which key our messages are signed with", async () => {
@@ -250,7 +259,7 @@ describe("waiting for a free port", () => {
     expect(inboxOf(phone)).toEqual([]);
 
     expect((await leave(driver, station)).status).toBe(200);
-    await settle();
+    await settle(1);
     expect(inboxOf(phone)).toEqual([
       {
         title: "Ada port kosong",
@@ -269,7 +278,7 @@ describe("waiting for a free port", () => {
   it("speaks the language of the page", async () => {
     const { station, driver, phone } = await waiting("en");
     await leave(driver, station);
-    await settle();
+    await settle(1);
     expect(inboxOf(phone)[0]).toMatchObject({
       title: "A port is free",
       body: "CCS2 at Rest Area KM 57 is free now. It is not reserved for you, so somebody else can take it first.",
@@ -286,7 +295,7 @@ describe("waiting for a free port", () => {
     await call(watchStation, { user: neighbour, params: { stationId: station.id } });
 
     await leave(driver, station);
-    await settle();
+    await settle(3);
     expect([phone, laptop, other].map((browser) => inboxOf(browser).length)).toEqual([1, 1, 1]);
   });
 
@@ -361,7 +370,7 @@ describe("waiting for a free port", () => {
       body: { stationId: station.id, connectors: [{ ...connector("CCS2", 1, 2), original: 0 }] },
     });
     expect(changed.status).toBe(200);
-    await settle();
+    await settle(1);
     expect(inboxOf(phone)).toHaveLength(1);
 
     const second = await waiting();
@@ -382,17 +391,30 @@ describe("a browser that is not there any more", () => {
 
   it("is forgotten", async () => {
     const { station, driver, user } = await waiting();
+    const updatedAt = new Date(Date.now() - 2 * 60_000);
+    await PushSubscription.updateMany({}, { $set: { updatedAt } }, { timestamps: false });
     answer = 410;
     await leave(driver, station);
-    await settle();
+    await until(async () => !(await devicesOf(user)).length);
     expect(await devicesOf(user)).toHaveLength(0);
+  });
+
+  // Google said so of a browser that had just signed up, and took messages for it seconds
+  // later. We had forgotten it by then, and it heard nothing until the app was opened again.
+  it("is kept when it has only just said that it is there", async () => {
+    const { station, driver, user } = await waiting();
+    answer = 410;
+    await leave(driver, station);
+    await settle(1);
+    expect(sent).toHaveLength(1);
+    expect(await devicesOf(user)).toHaveLength(1);
   });
 
   it("is kept when its service only has a bad day", async () => {
     const { station, driver, user } = await waiting();
     answer = 500;
     expect((await leave(driver, station)).status).toBe(200);
-    await settle();
+    await settle(1);
     expect(await devicesOf(user)).toHaveLength(1);
   });
 
@@ -407,12 +429,12 @@ describe("a browser that is not there any more", () => {
 });
 
 describe("a charge", () => {
-  const tell = async (payload: object, language = "id") => {
+  const tell = async (payload: object, { language = "id", messages = 1 } = {}) => {
     const user = await makeUser();
     const phone = makeBrowser();
     await save(user, phone, { language });
     broadcastChargingProgress(`${user.id}:s1`, payload);
-    await settle();
+    await settle(messages);
     return inboxOf(phone);
   };
   const stationInfo = { name: "Rest Area KM 57" };
@@ -431,7 +453,7 @@ describe("a charge", () => {
 
   it("says when the battery is at the level that was asked for", async () => {
     const payload = { type: "target-reached", notifyAtPercent: 80, ticket: { stationInfo } };
-    expect(await tell(payload, "en")).toEqual([
+    expect(await tell(payload, { language: "en" })).toEqual([
       {
         title: "Battery at 80%",
         body: "Your car's battery reached 80% at Rest Area KM 57.",
@@ -442,7 +464,7 @@ describe("a charge", () => {
   });
 
   it.each(["started", "progress", "cancelled"])("says nothing about %s", async (type) => {
-    expect(await tell({ type, ticket: { stationInfo } })).toEqual([]);
+    expect(await tell({ type, ticket: { stationInfo } }, { messages: 0 })).toEqual([]);
   });
 
   it("says nothing without a key", async () => {
