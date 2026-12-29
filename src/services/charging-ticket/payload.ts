@@ -1,4 +1,4 @@
-import { refreshVehicleBatterySnapshot } from "../vehicle-battery-service";
+import { describePayment } from "../payment/payments";
 import { appendChargingEstimate } from "./calculations";
 import { appendChargingBatteryPercentage } from "./battery";
 import { resolveChargingDurationMsFromSnapshot } from "./duration";
@@ -35,10 +35,9 @@ const buildChargingTicketPayload = async (
       : fetchActiveVehicleSnapshot(userId),
   ]);
 
-  const hydratedVehicleInfo = await refreshVehicleBatterySnapshot(vehicleInfo);
   const durationMs = resolveChargingDurationMsFromSnapshot(
     ticketSnapshot,
-    hydratedVehicleInfo
+    vehicleInfo
   );
 
   ticketSnapshot = {
@@ -53,13 +52,18 @@ const buildChargingTicketPayload = async (
     typeof ticketSnapshot.progressPercent === "number"
       ? ticketSnapshot.progressPercent
       : null,
-    hydratedVehicleInfo
+    vehicleInfo
   );
 
+  const { payment, ...rest } = ticketSnapshot as { payment?: unknown };
   return {
-    ...ticketSnapshot,
+    ...rest,
+    // How it was paid is part of the ticket once it is used.
+    ...(payment && ticket.chargingStatus === "NOT_STARTED"
+      ? { payment: await describePayment(payment) }
+      : {}),
     stationInfo,
-    vehicleInfo: hydratedVehicleInfo,
+    vehicleInfo,
   };
 };
 

@@ -13,8 +13,6 @@ import {
 import { logger } from "../../logger";
 
 describe("utils/image-paths", () => {
-  const SEP = path.sep;
-
   describe("constants", () => {
     it("IMAGE_UPLOAD_ROOT should be uploads/images", () => {
       expect(IMAGE_UPLOAD_ROOT).toBe(path.join("uploads", "images"));

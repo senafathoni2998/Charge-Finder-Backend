@@ -27,14 +27,6 @@ jest.mock("../../../models/vehicle", () => ({
   },
 }));
 
-jest.mock("../../vehicle-battery-service", () => ({
-  calculateBatteryStatus: jest.fn((percent) => {
-    if (percent >= 80) return "HIGH";
-    if (percent >= 20) return "NORMAL";
-    return "LOW";
-  }),
-}));
-
 const Station = require("../../../models/station").default;
 const Vehicle = require("../../../models/vehicle").default;
 
@@ -76,7 +68,7 @@ describe("charging-ticket/persistence", () => {
         {
           $set: {
             batteryPercent: 76, // Rounded
-            batteryStatus: "NORMAL",
+            batteryStatus: "HIGH",
             lastBatteryUpdatedAt: expect.any(Date),
           },
         },
@@ -130,7 +122,7 @@ describe("charging-ticket/persistence", () => {
 
       expect(Vehicle.updateOne).toHaveBeenCalledWith(
         { _id: "vehicle-123" },
-        { $set: { chargingStatus: "CHARGING", lastBatteryUpdatedAt: expect.any(Date) } },
+        { $set: { chargingStatus: "CHARGING" } },
         undefined
       );
       expect(result).toEqual({ ok: true });
@@ -165,7 +157,7 @@ describe("charging-ticket/persistence", () => {
 
       expect(Vehicle.updateOne).toHaveBeenCalledWith(
         { owner: "user-123", active: true },
-        { $set: { chargingStatus: "CHARGING", lastBatteryUpdatedAt: expect.any(Date) } },
+        { $set: { chargingStatus: "CHARGING" } },
         undefined
       );
       expect(result).toEqual({ ok: true });
@@ -183,7 +175,7 @@ describe("charging-ticket/persistence", () => {
 
       expect(Vehicle.updateMany).toHaveBeenCalledWith(
         { owner: "user-123", chargingStatus: "CHARGING" },
-        { $set: { chargingStatus: "IDLE", lastBatteryUpdatedAt: expect.any(Date) } },
+        { $set: { chargingStatus: "IDLE" } },
         undefined
       );
     });
@@ -207,7 +199,7 @@ describe("charging-ticket/persistence", () => {
     });
 
     it("decrements available ports for negative delta", async () => {
-      const result = await adjustStationConnectorAvailability("station-123", "CCS2", -1);
+      await adjustStationConnectorAvailability("station-123", "CCS2", -1);
 
       expect(Station.updateOne).toHaveBeenCalledWith(
         {

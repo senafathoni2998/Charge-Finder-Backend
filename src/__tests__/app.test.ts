@@ -42,6 +42,11 @@ jest.mock("../startup/charging-sweep", () => ({
 jest.mock("../services/station-check-in-service", () => ({
   refreshStaleTrust: jest.fn(),
 }));
+// Midtrans never answers. Everybody can look at the map all the same.
+jest.mock("../services/payment/payments", () => ({
+  sweepPayments: jest.fn(() => new Promise(() => {})),
+}));
+jest.mock("../services/push/station-watch", () => ({ sweepWatches: jest.fn() }));
 jest.mock("../services/vehicle-battery-service", () => ({
   ensureVehicleBatteryDefaults: jest.fn(),
 }));
@@ -60,11 +65,14 @@ jest.mock("../controllers/trip-controllers", () => mockHandlers());
 jest.mock("../controllers/vehicle-controllers", () => mockHandlers());
 
 import { sweepCharging } from "../startup/charging-sweep";
+import { sweepPayments } from "../services/payment/payments";
+import { sweepWatches } from "../services/push/station-watch";
 import { refreshStaleTrust } from "../services/station-check-in-service";
 
 const APP = "http://localhost:5173";
 const everyFiveMinutes = jest.fn();
 let server: http.Server;
+let sweptAtStart: number;
 
 beforeAll(async () => {
   const createServer = http.createServer;
@@ -94,6 +102,7 @@ beforeAll(async () => {
   process.env.TRUST_PROXY_HOPS = "2";
   require("../app");
   await started;
+  sweptAtStart = (sweepPayments as jest.Mock).mock.calls.length;
   timer.mockRestore();
 });
 
@@ -178,13 +187,51 @@ describe("behind as many proxies as it was told about", () => {
 });
 
 describe("every five minutes", () => {
-  it("looks for stranded charges and for scores that are out of date", () => {
-    (sweepCharging as jest.Mock).mockClear();
-    (refreshStaleTrust as jest.Mock).mockClear();
+  it("looks for whatever nobody told it about", () => {
+    const rounds = [sweepCharging, sweepPayments, sweepWatches, refreshStaleTrust] as jest.Mock[];
+    // Money that is still due is looked for at the start as well.
+    expect(sweptAtStart).toBe(1);
+    rounds.forEach((round) => round.mockClear());
 
     everyFiveMinutes();
 
-    expect(sweepCharging).toHaveBeenCalledTimes(1);
-    expect(refreshStaleTrust).toHaveBeenCalledTimes(1);
+    rounds.forEach((round) => expect(round).toHaveBeenCalledTimes(1));
+  });
+});
+
+// It stayed up without answering anybody, so nothing started it again. Docker does that
+// for a process that has ended. This kept the site down for two days once.
+describe("starting without a part that it needs", () => {
+  const startAgain = async (breakIt: () => void) => {
+    const exit = jest.spyOn(process, "exit").mockImplementation((() => {}) as never);
+    jest.isolateModules(() => {
+      const isolated = require("mongoose");
+      jest.spyOn(isolated.default ?? isolated, "connect").mockResolvedValue(isolated);
+      breakIt();
+      require("../app");
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const codes = exit.mock.calls.map(([code]) => code);
+    exit.mockRestore();
+    return codes;
+  };
+
+  it("ends when it cannot reach the database", async () => {
+    expect(
+      await startAgain(() => {
+        const isolated = require("mongoose");
+        (isolated.default ?? isolated).connect.mockRejectedValueOnce(new Error("bad auth"));
+      }),
+    ).toEqual([1]);
+  });
+
+  it("ends when what comes after that fails", async () => {
+    expect(
+      await startAgain(() => {
+        require("../startup/charging-sweep").sweepCharging.mockRejectedValueOnce(
+          new Error("no such collection"),
+        );
+      }),
+    ).toEqual([1]);
   });
 });

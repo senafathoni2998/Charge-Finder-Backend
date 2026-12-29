@@ -1,8 +1,6 @@
 // Small, dependency-free geo helpers for the trip planner. Distances are in km.
-// The planner approximates a route as the great-circle path between two points and
-// selects charging stations within a corridor of that path — there is no road-network
-// routing engine, so these are straight-line/geodesic approximations, accurate enough
-// for corridor selection and range budgeting at city/inter-city scale.
+// The planner selects charging stations within a corridor of the straight line between two
+// places. How long the road is, is estimated from that, or asked: see plan-by-road.ts.
 
 export type LatLng = { lat: number; lng: number };
 

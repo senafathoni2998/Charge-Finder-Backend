@@ -26,13 +26,16 @@ jest.mock("mongoose", () => ({
 }));
 
 // What deleting and suspending change is tested against a real database, in
-// src/__dbtests__/delete-user.test.ts and reserve.test.ts.
+// src/__dbtests__: delete-user.test.ts, payments.test.ts, push.test.ts and reserve.test.ts.
 jest.mock("../../models/charging-history", () => ({}));
+jest.mock("../../models/payment", () => ({}));
 jest.mock("../../models/reservation", () => ({}));
 jest.mock("../../models/station-check-in", () => ({}));
 jest.mock("../../models/station-review", () => ({}));
 jest.mock("../../models/trip", () => ({}));
 jest.mock("../../services/charging-ticket-service", () => ({}));
+jest.mock("../../services/payment/payments", () => ({}));
+jest.mock("../../services/push/push", () => ({ forgetDevices: jest.fn() }));
 jest.mock("../../realtime/charging-progress", () => ({}));
 
 // Tested against a real database, in src/__dbtests__/station-issues.test.ts.
@@ -361,7 +364,7 @@ describe("admin-controllers", () => {
 
         expect(mockUser.save).toHaveBeenCalled();
         expect(deleteImageMock).toHaveBeenCalledWith("old_image.jpg");
-        // @ts-ignore
+        // @ts-expect-error the controller adds it
         expect(mockUser.password).toBe("new_hashed_pw");
         expect(res.status).toHaveBeenCalledWith(200);
     });
@@ -370,6 +373,7 @@ describe("admin-controllers", () => {
   describe("changing a password as admin", () => {
     const change = async (body: object, account: string) => {
         const session: any = {
+            cookie: {},
             regenerate: jest.fn((done) => done()),
             save: jest.fn((done) => done())
         };
@@ -435,7 +439,7 @@ describe("admin-controllers", () => {
 
     // The database reads "ABC123" and "abc123" as the same id.
     it.each(["abc123", "ABC123"])("cannot be deleted by themselves (%s)", async (id) => {
-        const { account, next } = await ask(deleteUser, id);
+        const { next } = await ask(deleteUser, id);
 
         expect(next.mock.calls[0][0]).toMatchObject({
             code: 409, message: "You can't delete your own account."

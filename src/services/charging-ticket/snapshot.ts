@@ -50,7 +50,7 @@ const fetchStationSnapshot = async (
   try {
     const station = await Station.findById(stationId);
     return station ? station.toObject({ getters: true }) : null;
-  } catch (err) {
+  } catch {
     return null;
   }
 };
@@ -67,7 +67,7 @@ const fetchActiveVehicleSnapshot = async (
       _id: -1,
     });
     return vehicle ? vehicle.toObject({ getters: true }) : null;
-  } catch (err) {
+  } catch {
     return null;
   }
 };
@@ -82,7 +82,7 @@ const fetchVehicleSnapshot = async (
   try {
     const vehicle = await Vehicle.findById(vehicleId);
     return vehicle ? vehicle.toObject({ getters: true }) : null;
-  } catch (err) {
+  } catch {
     return null;
   }
 };

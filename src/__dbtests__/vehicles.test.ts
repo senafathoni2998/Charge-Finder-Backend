@@ -9,7 +9,11 @@ import {
 } from "../controllers/vehicle-controllers";
 import User from "../models/user";
 import Vehicle from "../models/vehicle";
-import { refreshVehicleBatterySnapshots } from "../services/vehicle-battery-service";
+import {
+  clearChargingStatusForUserVehicles,
+  setVehicleChargingStatus,
+  updateVehicleBatteryPercentage,
+} from "../services/charging-ticket/persistence";
 import { call, makeUser, makeVehicle, useTestDatabase } from "./helpers";
 
 useTestDatabase();
@@ -40,21 +44,75 @@ const changeSlowly = async (id: Types.ObjectId) => {
   return { ticket, done };
 };
 
-// A parked car loses battery over time, which is worked out when the cars are listed.
-// The list can be read just before a charge starts, and written just after.
-it("does not undo a charge that has started since the cars were read", async () => {
-  const user = await makeUser();
-  const car = await makeVehicle(user._id, {
-    batteryPercent: 80,
-    lastBatteryUpdatedAt: new Date(Date.now() - 3_600_000),
+const THREE_DAYS_AGO = new Date(Date.now() - 3 * 24 * 3_600_000);
+
+describe("what is in the battery", () => {
+  const known = { batteryPercent: 63, lastBatteryUpdatedAt: THREE_DAYS_AGO };
+
+  // Every car lost 5% each ten minutes, also that of a real driver. After three hours it
+  // was "empty", and the app offered to look for a station.
+  it("stays what was last known, with when that was", async () => {
+    const user = await makeUser();
+    const car = await makeVehicle(user._id, { ...known, active: true });
+    await User.updateOne({ _id: user._id }, { $set: { vehicles: [car._id] } });
+
+    const { body } = await call(getVehicles, { user });
+    expect(body.vehicles[0]).toMatchObject(known);
+    expect(await Vehicle.findById(car._id).lean()).toMatchObject(known);
   });
-  const asRead = await Vehicle.findById(car._id).lean();
-  const started = { batteryPercent: 35, chargingStatus: "CHARGING", lastBatteryUpdatedAt: new Date() };
-  await Vehicle.updateOne({ _id: car._id }, { $set: started });
 
-  await refreshVehicleBatterySnapshots([asRead as Record<string, unknown>]);
+  it("is not newer because the car was chosen, or charges", async () => {
+    const user = await makeUser();
+    const car = await makeVehicle(user._id, { ...known, active: false });
+    await call(setActiveVehicle, { user, body: { vehicleId: String(car._id) } });
+    await setVehicleChargingStatus(String(car._id), "CHARGING");
+    await clearChargingStatusForUserVehicles(String(user._id));
 
-  expect(await Vehicle.findById(car._id).lean()).toMatchObject(started);
+    expect(await Vehicle.findById(car._id).lean()).toMatchObject({
+      ...known,
+      active: true,
+      chargingStatus: "IDLE",
+    });
+  });
+
+  it.each([
+    ["starting a charge", updateVehicleBatteryPercentage],
+    [
+      "changing the car",
+      async (car: Types.ObjectId, batteryPercent: number) => {
+        const user = (await Vehicle.findById(car).lean())!.owner;
+        const body = { vehicleId: String(car), batteryPercent };
+        await call(updateVehicle, { user: { _id: user }, body });
+      },
+    ],
+  ])("is of now when somebody says it, %s", async (_how, say) => {
+    const car = await makeVehicle((await makeUser())._id, known);
+    await say(car._id, 40);
+
+    const now = await Vehicle.findById(car._id).lean();
+    expect(now).toMatchObject({ batteryPercent: 40, batteryStatus: "MEDIUM" });
+    expect(Date.now() - Number(now?.lastBatteryUpdatedAt)).toBeLessThan(60_000);
+  });
+
+  it("stays as old as it was when something else about the car changes", async () => {
+    const user = await makeUser();
+    const car = await makeVehicle(user._id, known);
+    await call(updateVehicle, { user, body: { vehicleId: String(car._id), name: "Other" } });
+    expect(await Vehicle.findById(car._id).lean()).toMatchObject({ ...known, name: "Other" });
+  });
+
+  it("can be said of a new car, and is unknown when it is not", async () => {
+    const user = await makeUser();
+    const add = async (body: object) => {
+      const { body: answer } = await call(addNewVehicle, { user, body: { ...NEW_CAR, ...body } });
+      return Vehicle.findById(answer.vehicle.id).lean();
+    };
+    expect(await add({ batteryPercent: 15 })).toMatchObject({
+      batteryPercent: 15,
+      batteryStatus: "CRITICAL",
+    });
+    expect((await add({}))?.batteryPercent).toBeUndefined();
+  });
 });
 
 describe("while something else changes the account", () => {

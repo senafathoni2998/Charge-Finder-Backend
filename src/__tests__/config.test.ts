@@ -42,3 +42,47 @@ describe("TRUST_PROXY_HOPS", () => {
     expect(configWith(env as Record<string, string>).trustProxyHops).toBe(hops);
   });
 });
+
+describe("VAPID_PRIVATE_KEY", () => {
+  const APP_URL = "https://app.test";
+  const key = "yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw";
+
+  it("is a key, or not set", () => {
+    expect(configWith({ VAPID_PRIVATE_KEY: key, APP_URL }).push.privateKey).toBe(key);
+    expect(configWith({ VAPID_PRIVATE_KEY: "" }).push.privateKey).toBeUndefined();
+    expect(() => configWith({ VAPID_PRIVATE_KEY: "secret", APP_URL })).toThrow("VAPID_PRIVATE_KEY");
+  });
+
+  // Apple refuses messages that do not say who sends them.
+  it("needs to know who we are", () => {
+    expect(() => configWith({ VAPID_PRIVATE_KEY: key })).toThrow("APP_URL");
+  });
+});
+
+describe("payments", () => {
+  const KEY = { MIDTRANS_SERVER_KEY: "SB-Mid-server-x", APP_URL: "https://app.test" };
+
+  // Whatever the key is, there is no real money behind these addresses.
+  it("only ever go to the test mode of Midtrans", () => {
+    expect(configWith(KEY).midtrans).toEqual({
+      serverKey: "SB-Mid-server-x",
+      snapUrl: "https://app.sandbox.midtrans.com",
+      apiUrl: "https://api.sandbox.midtrans.com",
+    });
+    expect(() => configWith({ ...KEY, MIDTRANS_URL: "https://api.midtrans.com" })).toThrow(
+      "MIDTRANS_URL",
+    );
+    expect(
+      configWith({ ...KEY, MIDTRANS_URL: "http://127.0.0.1:9000" }).midtrans.apiUrl,
+    ).toBe("http://127.0.0.1:9000");
+  });
+
+  it("are off without a key, as in the template", () => {
+    expect(configWith({ MIDTRANS_SERVER_KEY: "" }).midtrans.serverKey).toBeUndefined();
+  });
+
+  // Whoever has paid would be sent to nowhere.
+  it("need to know where people come back to", () => {
+    expect(() => configWith({ ...KEY, APP_URL: "" })).toThrow("APP_URL");
+  });
+});

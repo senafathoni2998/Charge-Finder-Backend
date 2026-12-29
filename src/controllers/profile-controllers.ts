@@ -7,6 +7,9 @@ import {
   fetchChargingHistoryBetween,
   fetchChargingHistoryForUser,
 } from "../services/charging-history-service";
+import { forgetDevices } from "../services/push/push";
+import { DEMO_USER } from "../startup/data/demo-data";
+import { isDuplicateKeyError } from "../utils/duplicate-key";
 import {
   deletePublicImageFile,
   getPublicImagePathFromFile,
@@ -45,7 +48,7 @@ const getProfile = async (req: Request, res: Response, next: NextFunction) => {
     // If database query fails, return 500 Internal Server Error
     // This could happen if DB connection is lost or query is malformed
     return next(
-      new HttpError("Fetching profile failed, please try again.", 500)
+      new HttpError("Fetching profile failed, please try again.", 500, err)
     );
   }
 
@@ -103,7 +106,7 @@ const passwordUpdate = async (
   } catch (err) {
     // If database query fails, return 500 error
     return next(
-      new HttpError("Password update failed, please try again.", 500)
+      new HttpError("Password update failed, please try again.", 500, err)
     );
   }
 
@@ -114,7 +117,7 @@ const passwordUpdate = async (
 
   // Verify current password is correct before allowing change
   // This is a critical security step - prevents unauthorized password changes
-  let isValidPassword = false;
+  let isValidPassword: boolean;
   try {
     // Use bcrypt.compare to check if currentPassword matches stored hash
     // bcrypt.compare(plaintext, hash) returns true if they match
@@ -124,7 +127,8 @@ const passwordUpdate = async (
     // If bcrypt comparison fails (rare), return 500 error
     const error = new HttpError(
       "Could not update password, please try again",
-      500
+      500,
+      err,
     );
     return next(error);
   }
@@ -147,7 +151,8 @@ const passwordUpdate = async (
     // If hashing fails, return 500 error
     const error = new HttpError(
       "Could not update password, please try again",
-      500
+      500,
+      err,
     );
     return next(error);
   }
@@ -165,16 +170,67 @@ const passwordUpdate = async (
     // If database save fails, return 500 error
     // The password hasn't been changed in this case
     return next(
-      new HttpError("Password update failed, please try again.", 500)
+      new HttpError("Password update failed, please try again.", 500, err)
     );
   }
 
   // Every session of this account just stopped counting, this one included.
   await keepSignedIn(req, user);
+  await forgetDevices(user.id);
 
   // Send success response
   // Status 200 = OK, password has been successfully changed
   res.status(200).json({ message: "Password updated successfully!" });
+};
+
+/**
+ * Changes the address that an account signs in with
+ *
+ * @purpose Endpoint for users to change their email address
+ * @security Needs the current password. A link for a new password that was sent to the old
+ *   address stops working
+ * @body email, currentPassword
+ * @returns JSON response with the address the way it is kept
+ * @note Nobody checks that it can be read, the same as when signing up
+ */
+const emailUpdate = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  if (!validationResult(req).isEmpty()) {
+    return next(
+      new HttpError("Invalid inputs passed, please check your data.", 422)
+    );
+  }
+  const userId = req.session?.user?.id;
+  if (!userId) {
+    return next(new HttpError("Not authenticated.", 401));
+  }
+  const { email, currentPassword } = req.body;
+
+  try {
+    const user = await User.findById(userId);
+    if (!user) {
+      throw new HttpError("User not found.", 404);
+    }
+    if (!(await bcrypt.compare(currentPassword, user.password))) {
+      throw new HttpError("Current password is incorrect.", 401);
+    }
+    if (user.email === DEMO_USER.email) {
+      throw new HttpError("The example account keeps its address.", 403);
+    }
+    user.email = email;
+    await user.save();
+  } catch (err) {
+    return next(
+      isDuplicateKeyError(err)
+        ? new HttpError("Email is already in use.", 422)
+        : toHttpError(err, "Updating the email failed, please try again.")
+    );
+  }
+
+  res.status(200).json({ message: "Email updated successfully!", email });
 };
 
 /**
@@ -217,7 +273,7 @@ const profileUpdate = async (
     user = await User.findById(userId);
   } catch (err) {
     // Database query failed - return 500 error
-    return next(new HttpError("Profile update failed, please try again.", 500));
+    return next(new HttpError("Profile update failed, please try again.", 500, err));
   }
 
   // Check if user exists in database
@@ -255,7 +311,7 @@ const profileUpdate = async (
   } catch (err) {
     // Database save failed - return 500 error
     // No changes have been persisted in this case
-    return next(new HttpError("Profile update failed, please try again.", 500));
+    return next(new HttpError("Profile update failed, please try again.", 500, err));
   }
 
   // Clean up old profile image if it was replaced
@@ -338,6 +394,7 @@ const getChargingHistory = async (
 };
 
 export {
+  emailUpdate,
   passwordUpdate,
   profileUpdate,
   getProfile,

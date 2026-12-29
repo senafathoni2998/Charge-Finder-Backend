@@ -217,6 +217,9 @@ describe("cars in requests", () => {
       ["min_power", [7], "a list"],
       ["batteryCapacity", -1, "less than nothing"],
       ["batteryCapacity", 100000, "a hundred thousand kWh"],
+      ["batteryPercent", -1, "less than empty"],
+      ["batteryPercent", 101, "more than full"],
+      ["batteryPercent", null, "nothing"],
     ])("refuses %s %j, %s", async (field, value, _why) => {
       expect(await refuses(route, field, value)).toBe(true);
     });
@@ -229,6 +232,8 @@ describe("cars in requests", () => {
       ["batteryCapacity", 72.6],
       // How the app says that it is not known any more.
       ["batteryCapacity", 0],
+      ["batteryPercent", 0],
+      ["batteryPercent", 62.5],
     ])("accepts %s %j", async (field, value) => {
       expect(await refuses(route, field, value)).toBe(false);
     });

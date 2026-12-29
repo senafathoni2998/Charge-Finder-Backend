@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import { validationResult } from "express-validator";
 
+import { logger } from "../../../logger";
 import HttpError from "../../../models/http-error";
 import ChargingTicket from "../../../models/charging-ticket";
 import {
@@ -16,6 +17,7 @@ import {
   finalizeChargingTicket,
   resolveChargingDurationMsForTicket,
 } from "../../../services/charging-ticket-service";
+import { checkOpenPayments } from "../../../services/payment/payments";
 
 /**
  * Retrieves the active charging ticket for a specific station
@@ -46,6 +48,13 @@ const getActiveTicketForStation = async (
     return next(new HttpError("Authentication required.", 401));
   }
 
+  try {
+    await checkOpenPayments(sessionUserId, stationId);
+  } catch (err) {
+    // Then this answers with what was known.
+    logger.warn({ err }, "Checking the payment of a ticket failed");
+  }
+
   let activeTicket;
   try {
     activeTicket = await ChargingTicket.findOne({
@@ -55,7 +64,7 @@ const getActiveTicketForStation = async (
     }).sort({ createdAt: -1 });
   } catch (err) {
     return next(
-      new HttpError("Fetching ticket failed, please try again.", 500)
+      new HttpError("Fetching ticket failed, please try again.", 500, err)
     );
   }
 
@@ -115,7 +124,8 @@ const getActiveTicketForStation = async (
         }
         activeTicket = null;
       } catch (err) {
-        // If completion fails, fall back to returning the ticket.
+        // Then this answers with the ticket as it is.
+        logger.warn({ err }, "Ending a charge that is full failed");
       }
     } else {
       activeTicket.progressPercent = progressPercent;

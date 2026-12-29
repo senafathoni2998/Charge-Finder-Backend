@@ -3,6 +3,7 @@ import { check } from "express-validator";
 import { config } from "../config";
 import { fileUpload } from "../middleware/fileUpload";
 import { createRateLimitMiddleware } from "../middleware/rateLimit";
+import { emailField } from "./validators";
 
 // const express = require("express");
 // const { check } = require("express-validator");
@@ -19,6 +20,7 @@ const passwordRateLimit = createRateLimitMiddleware({
   max: config.rateLimit.signupMax,
   keyPrefix: "password",
   failClosed: true,
+  together: true,
   identityFrom: (req) => req.user?.id,
 });
 
@@ -34,6 +36,14 @@ router.patch(
     check("newPassword").isLength({ min: 6 }),
   ],
   profileControllers.passwordUpdate
+);
+
+// Together with the one above it: five wrong passwords, wherever somebody tries them.
+router.patch(
+  "/update-email",
+  passwordRateLimit,
+  [emailField(), check("currentPassword").isString().notEmpty()],
+  profileControllers.emailUpdate
 );
 
 router.patch(

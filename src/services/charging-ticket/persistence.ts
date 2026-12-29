@@ -5,8 +5,8 @@ import Station from "../../models/station";
 import User from "../../models/user";
 import Vehicle from "../../models/vehicle";
 import { possibleFreePorts } from "../free-ports";
-import { calculateBatteryStatus } from "../vehicle-battery-service";
-import { clampBatteryPercent } from "./battery";
+import { tellWatchers } from "../push/station-watch";
+import { batteryLevel } from "../vehicle-battery-service";
 import { resolveId } from "./snapshot";
 import {
   recordChargingHistory,
@@ -28,23 +28,16 @@ const updateVehicleBatteryPercentage = async (
     return { ok: false };
   }
 
-  const normalizedPercent = clampBatteryPercent(batteryPercent);
-  const batteryStatus = calculateBatteryStatus(normalizedPercent);
+  const level = batteryLevel(batteryPercent);
   const options = session ? { session } : undefined;
 
   const result = await Vehicle.updateOne(
     { _id: resolvedVehicleId },
-    {
-      $set: {
-        batteryPercent: normalizedPercent,
-        batteryStatus,
-        lastBatteryUpdatedAt: new Date(),
-      },
-    },
+    { $set: level },
     options
   );
 
-  return { ok: result.matchedCount > 0, batteryPercent: normalizedPercent };
+  return { ok: result.matchedCount > 0, batteryPercent: level.batteryPercent };
 };
 
 export type VehicleChargingStatus = "IDLE" | "CHARGING";
@@ -61,7 +54,7 @@ const setVehicleChargingStatus = async (
   const options = session ? { session } : undefined;
   const result = await Vehicle.updateOne(
     { _id: vehicleId },
-    { $set: { chargingStatus, lastBatteryUpdatedAt: new Date() } },
+    { $set: { chargingStatus } },
     options
   );
 
@@ -80,7 +73,7 @@ const setActiveVehicleChargingStatus = async (
   const options = session ? { session } : undefined;
   const result = await Vehicle.updateOne(
     { owner: userId, active: true },
-    { $set: { chargingStatus, lastBatteryUpdatedAt: new Date() } },
+    { $set: { chargingStatus } },
     options
   );
 
@@ -98,7 +91,7 @@ const clearChargingStatusForUserVehicles = async (
   const options = session ? { session } : undefined;
   await Vehicle.updateMany(
     { owner: userId, chargingStatus: "CHARGING" },
-    { $set: { chargingStatus: "IDLE", lastBatteryUpdatedAt: new Date() } },
+    { $set: { chargingStatus: "IDLE" } },
     options
   );
 };
@@ -192,14 +185,15 @@ type FinalizeChargingTicketOptions = {
  * not at all. Answers false when it had already been ended, by the timer or by
  * another device, so that only one of them tells people about it.
  */
-const finalizeChargingTicket = (
+const finalizeChargingTicket = async (
   ticketId: string,
   userId: string,
   options: FinalizeChargingTicketOptions = {}
-): Promise<boolean> =>
+): Promise<boolean> => {
+  let stationId: string | null = null;
   // This starts over when somebody else ends or starts a session at the same station
   // in the same moment. Without that one of the two got an error, every time.
-  mongoose.connection.transaction(async (session) => {
+  const ended = await mongoose.connection.transaction(async (session) => {
     const ticket = await ChargingTicket.findOneAndDelete({
       _id: ticketId,
     }).session(session);
@@ -218,7 +212,7 @@ const finalizeChargingTicket = (
     // set at request time, but a reservation only happens when charging starts —
     // releasing on connectorType alone inflates availablePorts above the physical
     // port count for tickets that were requested/cancelled but never started.
-    const stationId = resolveId(ticket.station);
+    stationId = resolveId(ticket.station);
     if (ticket.portReserved && ticket.connectorType && stationId) {
       await adjustStationConnectorAvailability(
         stationId,
@@ -252,6 +246,10 @@ const finalizeChargingTicket = (
 
     return true;
   });
+  // Only once it is final, and nobody waits for it.
+  if (ended) void tellWatchers(stationId);
+  return ended;
+};
 
 export {
   adjustStationConnectorAvailability,

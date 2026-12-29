@@ -7,6 +7,8 @@ import ChargingTicket from "../../models/charging-ticket";
 import Reservation from "../../models/reservation";
 import Station, { toGeoPoint } from "../../models/station";
 import { possibleFreePorts } from "../../services/free-ports";
+import { dropTickets, payBack } from "../../services/payment/payments";
+import { tellWatchers } from "../../services/push/station-watch";
 import { forgetRealStations } from "../../services/real-stations";
 import { invalidateStation } from "../../services/station-cache";
 import { isDuplicateKeyError } from "../../utils/duplicate-key";
@@ -226,6 +228,8 @@ const updateStation = async (
   }
 
   await invalidateStation(station.id);
+  // It can be open again, or have more ports.
+  void tellWatchers(station.id);
 
   res.status(200).json({
     message: "Station updated successfully!",
@@ -238,11 +242,10 @@ const updateStation = async (
  * 
  * @purpose Admin endpoint to remove a station from the system
  * @validates The station exists, and nobody is charging there
- * @behavior Cancels the reservations that are not over yet
+ * @behavior Cancels the reservations that are not over yet, and the tickets that were not
+ *   used. Whoever paid for one gets their money back
  * @body stationId
  * @returns JSON response confirming deletion
- * @warning Tickets that were bought but not used stay behind without a station. Once
- *   people really pay for them, they need their money back.
  */
 const deleteStation = async (
   req: Request,
@@ -272,10 +275,11 @@ const deleteStation = async (
 
   const featuredImagePath = station.featuredImage;
 
+  let due;
   try {
     // In one step with the check. Starting to charge writes to the station as well, so
     // when both happen at once, one of them starts over and sees what the other did.
-    await mongoose.connection.transaction(async (session) => {
+    due = await mongoose.connection.transaction(async (session) => {
       const inUse = await ChargingTicket.exists({
         station: stationId,
         chargingStatus: "IN_PROGRESS",
@@ -297,6 +301,12 @@ const deleteStation = async (
         { status: "CANCELLED" },
         { session }
       );
+      const tickets = await dropTickets(
+        { station: stationId },
+        "The station is gone.",
+        session
+      );
+      return tickets.due;
     });
   } catch (err) {
     return next(toHttpError(err, "Deleting station failed, please try again."));
@@ -307,6 +317,7 @@ const deleteStation = async (
   }
 
   await invalidateStation(stationId);
+  for (const payment of due) await payBack(payment);
 
   res.status(200).json({ message: "Station deleted successfully!" });
 };
@@ -351,7 +362,7 @@ const setStationClosed = async (
       closed || station.source.closed || station.source.gone ? "OFFLINE" : "UNKNOWN";
     await station.save();
   } catch (err) {
-    return next(new HttpError("Updating station failed, please try again.", 500));
+    return next(new HttpError("Updating station failed, please try again.", 500, err));
   }
 
   forgetRealStations();

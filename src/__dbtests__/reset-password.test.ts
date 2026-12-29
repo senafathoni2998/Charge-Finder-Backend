@@ -51,6 +51,7 @@ const newToken = async () => {
 /** A browser that nobody is signed in on yet. */
 const newSession = () => {
   const session: Record<string, any> = {
+    cookie: {},
     regenerate: (done: () => void) => done(),
     save: (done: () => void) => done(),
   };

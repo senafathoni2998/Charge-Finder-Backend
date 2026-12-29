@@ -14,7 +14,7 @@ The frontend authenticates against this API using session cookies and subscribes
 ## Features
 
 **Auth & accounts**
-- Session-cookie authentication over Redis (`connect-redis`), with session regeneration on login/signup to prevent fixation.
+- Session-cookie authentication over Redis (`connect-redis`), with session regeneration on login/signup to prevent fixation. A session ends 30 days after it was last used (counted by the hour), that of an admin after one day, and all of them when the password changes.
 - Passwords hashed with bcrypt (12 salt rounds). A JWT is also issued on login/signup for the client to hold, though server-side authorization is session-based.
 - Role-based access (`user` / `admin`), with a dedicated admin-only signup and user-management surface.
 - Multipart profile-image upload with MIME/size validation; replaced images are cleaned up on disk.
@@ -28,8 +28,8 @@ The frontend authenticates against this API using session cookies and subscribes
 
 **Reservations, trips & vehicles**
 - Connector-port reservations with booking-window rules, capacity/overlap enforcement, and availability lookups.
-- Range-aware trip planner: finds the fastest route, driving and charging together, with stops based on battery, buffer, detour, connector, and power constraints (stateless plan or saved trip). Distances are estimates: a straight line times 1.4.
-- Per-user vehicle garage (max 3) with active-vehicle selection and simulated idle battery drain.
+- Range-aware trip planner: finds the fastest route, driving and charging together, with stops based on battery, buffer, detour, connector, and power constraints (stateless plan or saved trip). Distances are estimates, a straight line times 1.4, unless `ROUTING_URL` names a server that knows the roads: then each part of the route is checked against the real distance, and the answer has the road to draw and the time to drive.
+- Per-user vehicle garage (max 3) with active-vehicle selection. The battery level is what the driver last typed or a charge reached, with when that was.
 - Charging history as an immutable, denormalized record of every finished session, with what was delivered and what it cost, and the total of a month.
 - Prices per speed, and an optional service fee per session for fast and ultra fast charging. The fee is part of the ticket's price from the moment it is quoted.
 
@@ -191,6 +191,32 @@ node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 
 > All searches together go out at one a second, and an answer is kept for a day. This is counted per process.
 
+**Payments (optional, only in the test mode of Midtrans)**
+
+| Name | Required? | Description | Default |
+|---|---|---|---|
+| `MIDTRANS_SERVER_KEY` | No | The server key of a [Midtrans](https://dashboard.sandbox.midtrans.com) sandbox account, under Settings, Access Keys. Without it paying for a ticket is a simulation | (empty) |
+
+> With a key, somebody who buys a ticket is sent to a page of Midtrans, and the ticket works once it is paid. No real money moves: the app only talks to the sandbox, and there is no setting for the real thing. It needs `APP_URL` as well. In the Midtrans dashboard, set the *Payment Notification URL* to `https://<this server>/api/payments/midtrans`, and the *Finish*, *Unfinished* and *Error Redirect URL* to the address of the app. Set the key only once the app that people use can pay: an older one buys a ticket and then cannot use it. Without that it still works, but slower: the server also asks by itself, when somebody comes back from paying and every five minutes.
+>
+> The money goes back when a paid ticket is cancelled before use, its station is deleted, or the account is suspended or deleted. A charge that is stopped halfway still costs the ticket.
+
+**Notifications (optional)**
+
+| Name | Required? | Description | Default |
+|---|---|---|---|
+| `VAPID_PRIVATE_KEY` | No | Lets this server send notifications to browsers, also while the app is closed there. Make one with `openssl rand -base64 32 \| tr '+/' '-_' \| tr -d '='`, and keep it: with another one nobody gets anything until they ask again. Without it there are none | (empty) |
+
+> Used when a charge is done or reaches the level that somebody asked for, and when a port gets free at a sample station that was full. It needs `APP_URL` as well, to say who sends them. On an iPhone they only work when the app is on the home screen. The example account gets none, because everybody can sign in on it.
+
+**Distances by road (optional)**
+
+| Name | Required? | Description | Default |
+|---|---|---|---|
+| `ROUTING_URL` | No | A server with [OSRM](https://project-osrm.org), up to the part before `/route/v1`. Without it distances are estimates | (empty) |
+
+> `https://routing.openstreetmap.de/routed-car` is free for everybody, under [conditions](https://www.fossgis.de/arbeitsgruppen/osm-server/nutzungsbedingungen/). The app keeps to one question a second and ten a minute, says who is asking (`NOMINATIM_USER_AGENT`), and shows the link to repair the map. **What is left to you: an email address on the page where people can reach you.** Where a trip starts and ends is sent to that server, without who is asking.
+
 **Forgotten passwords** (an email with a link; without all three, nobody can ask for one)
 
 | Name | Required? | Description | Default |
@@ -278,14 +304,18 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 | PATCH | `/api/stations/update-station` | admin | Update a station. Real ones are refused (409), the same as in `delete-station`: they are corrected at Open Charge Map |
 | PATCH | `/api/stations/:stationId/closed` | admin | Close a real station, or open it again, with `closed`. An import leaves it closed |
 | DELETE | `/api/stations/delete-station` | admin | Delete a station and cancel the reservations there that are not over yet. Refused (409) while somebody is charging at it |
-| POST | `/api/stations/request-ticket` | auth | Create a `REQUESTED` charging ticket with a fixed price. `ticketKwh` is required, and sold by the tenth. `expectedAmountIdr` is the price the caller was shown. Replaces the caller's unused ticket for this station. 409 when that is not the price any more, when the station is offline or has no usable price, while the caller is charging there, or when they hold a paid ticket for it. Always 409 at a real station, and so are a quote and a reservation |
-| POST | `/api/stations/start-charging` | auth | Start charging on a ticket; ticket, port and car change in one transaction; broadcasts `started`. One running session per account (409). The connector must be on the car (422). Optional `batteryPercent` (0-100) is the starting level and is saved to the car. A session takes at least 30 seconds |
+| POST | `/api/stations/request-ticket` | auth | Create a `REQUESTED` charging ticket with a fixed price. `ticketKwh` is required, and sold by the tenth. `expectedAmountIdr` is the price the caller was shown. Replaces the caller's unused ticket for this station. 409 when that is not the price any more, when the station is offline or has no usable price, while the caller is charging there, or when they hold a paid ticket for it. Always 409 at a real station, and so are a quote and a reservation. With `MIDTRANS_SERVER_KEY` the ticket has a `payment` with a `url` to pay it at, within 30 minutes. `GET /api/stations/:stationId/quote` says beforehand whether that is so (`payment`) |
+| POST | `/api/stations/start-charging` | auth | Start charging on a ticket; ticket, port and car change in one transaction; broadcasts `started`. One running session per account (409). The connector must be on the car (422). Optional `batteryPercent` (0-100) is the starting level and is saved to the car. A session takes at least 30 seconds. 402 while the ticket is not paid |
 | PATCH | `/api/stations/charging-progress` | auth | Recompute progress; auto-finalizes at 100%; broadcasts `progress`/`completed` |
 | POST | `/api/stations/complete-charging` | auth | Finalize as `COMPLETED` once its time is up, 409 before that (or cancel at any time with `cancel:true`); broadcasts `completed` |
+| POST | `/api/stations/cancel-ticket` | auth | Give up a ticket that was not used. What was paid for it goes back: `refund` is `DONE`, `PENDING` (it is tried again every few minutes) or `null` |
 | POST | `/api/stations/cancel-charging` | auth | Cancel the active session; releases port; broadcasts `cancelled` |
 | GET | `/api/stations/:stationId/active-ticket` | auth | Caller's current ticket for the station (or null) |
 | POST | `/api/stations/:stationId/reviews` | auth + eligible | Create/update caller's review (must have a completed session here); 201 create / 200 update |
 | GET | `/api/stations/:stationId/reviews/me` | auth | Caller's own review for the station |
+| GET | `/api/stations/:stationId/watch` | auth | Whether the caller hears when a port is free here (`until`), and whether that is possible (`available`) |
+| POST | `/api/stations/:stationId/watch` | auth | Tells the caller once, within three hours, when a port that fits their car is free. Only at a sample. Nothing is reserved |
+| DELETE | `/api/stations/:stationId/watch` | auth | Not any more |
 | DELETE | `/api/stations/:stationId/reviews` | auth | Delete caller's own review |
 | DELETE | `/api/stations/:stationId/reviews/:reviewId` | admin | Moderate: delete any review and recompute rating |
 
@@ -317,16 +347,30 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 | POST | `/api/places/search` | auth | Places in Indonesia by name (`text`, `language`), at most five |
 | POST | `/api/places/at` | auth | The address of a place (`lat`, `lng`, `language`), or `null` |
 
+### Payments — `/api/payments`
+
+| Method | Path | Access | Description |
+|---|---|---|---|
+| POST | `/api/payments/midtrans` | public | For Midtrans, to say that something happened to an order (`order_id`). It is only a reason to ask Midtrans, whose own answer counts |
+
+### Notifications — `/api/push`
+
+| Method | Path | Access | Description |
+|---|---|---|---|
+| GET | `/api/push/key` | auth | The key that a browser needs to accept our messages, or `null` while there are none |
+| POST | `/api/push/subscriptions` | auth | Sends them to this browser from now on: `endpoint` and `keys` as the browser gives them, and `language`. At most ten browsers per account, and each as long as somebody stays signed in there without opening the app |
+| DELETE | `/api/push/subscriptions` | auth | Not any more (`endpoint`) |
+
 ### Vehicles — `/api/vehicles`
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
-| POST | `/api/vehicles/add-vehicle` | auth | Register a vehicle (max 3 per user; 201) |
-| PATCH | `/api/vehicles/update-vehicle` | owner | Update owned vehicle fields |
+| POST | `/api/vehicles/add-vehicle` | auth | Register a vehicle (max 3 per user; 201). Optional `batteryPercent` (0-100) is what is in the battery now |
+| PATCH | `/api/vehicles/update-vehicle` | owner | Update owned vehicle fields, `batteryPercent` included |
 | PATCH | `/api/vehicles/set-active-vehicle` | owner | Set the active vehicle (deactivates others) |
 | DELETE | `/api/vehicles/delete-vehicle` | owner | Delete an owned vehicle |
-| GET | `/api/vehicles/:vehicleId` | owner | A single owned vehicle (battery refreshed) |
-| GET | `/api/vehicles/` | auth | All vehicles owned by the caller (battery refreshed) |
+| GET | `/api/vehicles/:vehicleId` | owner | A single owned vehicle |
+| GET | `/api/vehicles/` | auth | All vehicles owned by the caller |
 
 ### Profile — `/api/profile`
 
@@ -335,6 +379,7 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 | GET | `/api/profile/` | auth | Current user's profile (password excluded) |
 | GET | `/api/profile/charging-history` | auth | Caller's charging sessions from the last 3 days. With `from` and `to` (ISO times, at most 32 days, `to` not included): the latest 100 that ended in that time, and `total` of all of them: `sessions`, `deliveredKwh`, `amountIdr`, and `unpriced`, the number of sessions from before prices were kept |
 | PATCH | `/api/profile/update-password` | auth | Change password after verifying the current one |
+| PATCH | `/api/profile/update-email` | auth | Change the address to sign in with (`email`, `currentPassword`). Shares its limit with the one above |
 | PATCH | `/api/profile/update-profile` | auth | Update name/region/image (multipart) |
 
 ### Admin — `/api/admin`

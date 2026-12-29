@@ -151,6 +151,12 @@ router.post(
 );
 
 router.post(
+  "/cancel-ticket",
+  [idField("stationId")],
+  stationControllers.cancelTicket
+);
+
+router.post(
   "/cancel-charging",
   [idField("stationId")],
   stationControllers.cancelCharging
@@ -173,6 +179,14 @@ router.get(
   ],
   stationControllers.getTicketQuote
 );
+
+// --- "Tell me when a port is free" ---
+router
+  .route("/:stationId/watch")
+  .all(idField("stationId"))
+  .get(stationControllers.getWatch)
+  .post(idField("vehicleId").optional(), stationControllers.watchStation)
+  .delete(stationControllers.unwatchStation);
 
 // --- Station check-ins ---
 // A driver's report of what they actually found. Deliberately NOT gated on having

@@ -57,7 +57,7 @@ const completeCharging = async (
     }).sort({ createdAt: -1 });
   } catch (err) {
     return next(
-      new HttpError("Completing charging failed, please try again.", 500)
+      new HttpError("Completing charging failed, please try again.", 500, err)
     );
   }
 
@@ -111,7 +111,7 @@ const completeCharging = async (
     }
   } catch (err) {
     return next(
-      new HttpError("Completing charging failed, please try again.", 500)
+      new HttpError("Completing charging failed, please try again.", 500, err)
     );
   }
 

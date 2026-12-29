@@ -10,6 +10,7 @@ import {
   findByResetToken,
   sendResetLink,
 } from "../services/password-reset";
+import { forgetDevices } from "../services/push/push";
 import { isDuplicateKeyError } from "../utils/duplicate-key";
 import { getPublicImagePathFromFile } from "../utils/image-paths";
 import { languageOf } from "../utils/language";
@@ -53,7 +54,7 @@ const signup = async (req: Request, res: Response, next: NextFunction) => {
   try {
     existingUser = await User.findOne({ email });
   } catch (err) {
-    return next(new HttpError("Signing up failed, please try again.", 500));
+    return next(new HttpError("Signing up failed, please try again.", 500, err));
   }
 
   if (existingUser) {
@@ -68,11 +69,11 @@ const signup = async (req: Request, res: Response, next: NextFunction) => {
   try {
     hashedPassword = await bcrypt.hash(password, 12);
   } catch (err) {
-    const error = new HttpError("Could not create user, please try again", 500);
+    const error = new HttpError("Could not create user, please try again", 500, err);
     return next(error);
   }
 
-  let newUser = new User({
+  const newUser = new User({
     name,
     email,
     password: hashedPassword,
@@ -88,7 +89,7 @@ const signup = async (req: Request, res: Response, next: NextFunction) => {
     return next(
       isDuplicateKeyError(err)
         ? new HttpError("User exists already, please login instead.", 422)
-        : new HttpError("Signing up failed, please try again 1.", 500),
+        : new HttpError("Signing up failed, please try again 1.", 500, err),
     );
   }
   // The photo belongs to the account now. A request that fails takes its own along.
@@ -103,7 +104,7 @@ const signup = async (req: Request, res: Response, next: NextFunction) => {
       { expiresIn: "1d" },
     );
   } catch (err) {
-    return next(new HttpError("Signing up failed, please try again 2.", 500));
+    return next(new HttpError("Signing up failed, please try again 2.", 500, err));
   }
 
   const { password: _, ...userWithoutPassword } = newUser.toObject({
@@ -116,7 +117,7 @@ const signup = async (req: Request, res: Response, next: NextFunction) => {
   try {
     await startSession(req, newUser);
   } catch (err) {
-    return next(new HttpError("Session error", 500));
+    return next(new HttpError("Session error", 500, err));
   }
 
   res
@@ -151,7 +152,7 @@ const createAdmin = async (req: Request, res: Response, next: NextFunction) => {
   try {
     existingUser = await User.findOne({ email });
   } catch (err) {
-    return next(new HttpError("Creating admin failed, please try again.", 500));
+    return next(new HttpError("Creating admin failed, please try again.", 500, err));
   }
 
   if (existingUser) {
@@ -164,7 +165,7 @@ const createAdmin = async (req: Request, res: Response, next: NextFunction) => {
     hashedPassword = await bcrypt.hash(password, 12);
   } catch (err) {
     return next(
-      new HttpError("Could not create admin, please try again.", 500),
+      new HttpError("Could not create admin, please try again.", 500, err),
     );
   }
 
@@ -183,7 +184,7 @@ const createAdmin = async (req: Request, res: Response, next: NextFunction) => {
     return next(
       isDuplicateKeyError(err)
         ? new HttpError("User exists already.", 422)
-        : new HttpError("Creating admin failed, please try again.", 500),
+        : new HttpError("Creating admin failed, please try again.", 500, err),
     );
   }
 
@@ -251,12 +252,13 @@ const login = async (req: Request, res: Response, next: NextFunction) => {
     const error = new HttpError(
       "Logging in failed, please try again later.",
       500,
+      err,
     );
     return next(error);
   }
 
   // Compare the provided password with the hashed password stored in the database
-  let isValidPassword = false;
+  let isValidPassword: boolean;
   try {
     // Without an account as well. Refusing that at once told who has one.
     isValidPassword = await isPassword(password, identifiedUser?.password);
@@ -265,6 +267,7 @@ const login = async (req: Request, res: Response, next: NextFunction) => {
     const error = new HttpError(
       "Could not log you in, please check your credentials and try again",
       500,
+      err,
     );
     return next(error);
   }
@@ -284,7 +287,7 @@ const login = async (req: Request, res: Response, next: NextFunction) => {
   try {
     await answerSignedIn(req, res, identifiedUser, "Logged in successfully!");
   } catch (err) {
-    return next(new HttpError("Session error", 500));
+    return next(new HttpError("Session error", 500, err));
   }
 };
 
@@ -314,7 +317,7 @@ const forgotPassword = async (req: Request, res: Response, next: NextFunction) =
     account = await User.findOne({ email: req.body.email });
   } catch (err) {
     return next(
-      new HttpError("Asking for a new password failed, please try again.", 500),
+      new HttpError("Asking for a new password failed, please try again.", 500, err),
     );
   }
 
@@ -362,7 +365,7 @@ const resetPassword = async (req: Request, res: Response, next: NextFunction) =>
       ));
   } catch (err) {
     return next(
-      new HttpError("Password update failed, please try again.", 500),
+      new HttpError("Password update failed, please try again.", 500, err),
     );
   }
   if (!account) {
@@ -370,6 +373,7 @@ const resetPassword = async (req: Request, res: Response, next: NextFunction) =>
       new HttpError("This link no longer works. Ask for a new one.", 422),
     );
   }
+  await forgetDevices(account.id);
   await forgetWrongPasswords(account.email, req);
 
   try {
@@ -377,7 +381,7 @@ const resetPassword = async (req: Request, res: Response, next: NextFunction) =>
   } catch (err) {
     // The link is used up. "Try again" would lead nowhere.
     return next(
-      new HttpError("Your password was changed. Sign in with the new one.", 500),
+      new HttpError("Your password was changed. Sign in with the new one.", 500, err),
     );
   }
 };
@@ -390,7 +394,7 @@ const resetPassword = async (req: Request, res: Response, next: NextFunction) =>
  * @returns JSON response confirming logout
  * @note Client should also delete JWT token from local storage
  */
-const logout = async (req: Request, res: Response, next: NextFunction) => {
+const logout = async (req: Request, res: Response) => {
   // Redis is away, so the session is still there and would work again afterwards.
   if (!req.session) {
     return res.status(503).json({ message: "Logout failed" });

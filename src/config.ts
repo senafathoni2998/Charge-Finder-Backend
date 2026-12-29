@@ -20,6 +20,12 @@ const envSource: NodeJS.ProcessEnv = isTest
 const positiveInt = (fallback: number) =>
   z.coerce.number().int().positive().catch(fallback);
 
+/** The address of a page or a server. Set to nothing it is not set. */
+const optionalUrl = z.preprocess(
+  (value) => value || undefined,
+  z.url({ protocol: /^https?$/ }).optional(),
+);
+
 const envSchema = z.object({
   NODE_ENV: z.string().optional(),
   PORT: positiveInt(5000),
@@ -60,15 +66,28 @@ const envSchema = z.object({
   // Place search
   NOMINATIM_URL: z.string().optional(),
   NOMINATIM_USER_AGENT: z.string().optional(),
+  // Distances by road
+  ROUTING_URL: optionalUrl,
 
   // Email with a link for a new password
-  APP_URL: z.preprocess(
-    (value) => value || undefined,
-    z.url({ protocol: /^https?$/ }).optional(),
-  ),
+  APP_URL: optionalUrl,
   EMAIL_API_KEY: z.string().optional(),
   EMAIL_FROM: z.string().optional(),
   EMAIL_API_URL: z.string().optional(),
+
+  // Payments, only in the test mode of Midtrans
+  MIDTRANS_SERVER_KEY: z.string().optional(),
+  // For trying it out without them, with something that pretends on this computer.
+  MIDTRANS_URL: optionalUrl.refine(
+    (url) => !url || ["localhost", "127.0.0.1"].includes(new URL(url).hostname),
+    "can only be on this computer",
+  ),
+
+  // Notifications in the browser: 32 bytes as base64url, see the README for how to make one
+  VAPID_PRIVATE_KEY: z.preprocess(
+    (value) => value || undefined,
+    z.string().regex(/^[\w-]{43}$/, "is not a key: see the README for how to make one").optional(),
+  ),
 
   // Feature flags / misc
   DISABLE_SIGNUP: z.string().optional(),
@@ -76,6 +95,12 @@ const envSchema = z.object({
   RUN_MIGRATIONS: z.string().optional(),
   METRICS_TOKEN: z.string().optional(),
   BATTERY_CAPACITY_DEFAULT: z.string().optional(),
+}).refine((env) => !env.MIDTRANS_SERVER_KEY || env.APP_URL, {
+  path: ["APP_URL"],
+  message: "is required with MIDTRANS_SERVER_KEY, to come back to after paying",
+}).refine((env) => !env.VAPID_PRIVATE_KEY || env.APP_URL, {
+  path: ["APP_URL"],
+  message: "is required with VAPID_PRIVATE_KEY, to say who sends the notifications",
 });
 
 const parsed = envSchema.safeParse(envSource);
@@ -129,6 +154,8 @@ export const config = {
     url: env.NOMINATIM_URL || "https://nominatim.openstreetmap.org",
     userAgent: env.NOMINATIM_USER_AGENT || "ev-station-map",
   },
+  // A server with OSRM, for distances by road. Without one they are estimates.
+  routing: { url: env.ROUTING_URL?.replace(/\/+$/, "") },
 
   // Where people open the app, for the links in an email.
   appUrl: env.APP_URL,
@@ -137,6 +164,15 @@ export const config = {
     key: env.EMAIL_API_KEY,
     from: env.EMAIL_FROM,
   },
+
+  // There is no setting for the real thing. A real key is refused at these addresses.
+  midtrans: {
+    serverKey: env.MIDTRANS_SERVER_KEY || undefined,
+    snapUrl: env.MIDTRANS_URL ?? "https://app.sandbox.midtrans.com",
+    apiUrl: env.MIDTRANS_URL ?? "https://api.sandbox.midtrans.com",
+  },
+
+  push: { privateKey: env.VAPID_PRIVATE_KEY },
 
   disableSignup: asBool(env.DISABLE_SIGNUP),
   // Seeding is a migration, not a boot step. It ran on every start, on every

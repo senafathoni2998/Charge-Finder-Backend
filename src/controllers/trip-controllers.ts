@@ -7,9 +7,10 @@ import Station, { SAMPLE_STATIONS } from "../models/station";
 import Vehicle from "../models/vehicle";
 import Trip from "../models/trip";
 import { haversineKm, isValidLatLng, type LatLng } from "../utils/geo";
+import { planByRoad } from "../services/plan-by-road";
 import { realStations } from "../services/real-stations";
+import { recentLevel } from "../services/vehicle-battery-service";
 import {
-  planTrip,
   deriveRangeKm,
   TRIP_DEFAULTS,
   type PlanStation,
@@ -124,10 +125,10 @@ const resolvePlanInputs = async (
   }
 
   // Full is only assumed when no car was chosen. A car whose level nobody knows could
-  // be nearly empty.
+  // be nearly empty, and so could one that was full this morning.
   const startBatteryPercent =
     asNumber(body.startBatteryPercent) ??
-    asNumber(vehicle ? vehicle.batteryPercent : 100);
+    asNumber(vehicle ? recentLevel(vehicle) : 100);
   if (startBatteryPercent === undefined) {
     return {
       error: new HttpError(
@@ -301,6 +302,7 @@ const buildPlanResponse = (inputs: ResolvedInputs, plan: TripPlan) => ({
   perStopUsableKm: plan.perStopUsableKm,
   stops: plan.stops,
   legs: plan.legs,
+  ...(plan.road ? { road: plan.road } : {}),
 });
 
 const runPlan = async (
@@ -328,7 +330,7 @@ const runPlan = async (
             inputs.maxDetourKm
           );
 
-  const plan = planTrip(
+  const plan = await planByRoad(
     {
       origin: inputs.origin,
       destination: inputs.destination,
@@ -349,6 +351,9 @@ const runPlan = async (
 
 /**
  * Computes a range-aware trip plan (stateless — nothing is saved).
+ *
+ * With ROUTING_URL set, the distances are those of the road, and the plan has a `road` to
+ * draw and `minutes` to drive. Otherwise they are estimates.
  *
  * @authentication Required.
  * @body origin{lat,lng}, destination{lat,lng}, and either vehicleId or rangeKm; optional
@@ -374,7 +379,7 @@ const planTripHandler = async (
   try {
     result = await runPlan(req, userId);
   } catch (err) {
-    return next(new HttpError("Planning trip failed, please try again later.", 500));
+    return next(new HttpError("Planning trip failed, please try again later.", 500, err));
   }
   if ("error" in result) {
     return next(result.error);
@@ -402,7 +407,7 @@ const saveTrip = async (req: SessionReq, res: Response, next: NextFunction) => {
   try {
     result = await runPlan(req, userId);
   } catch (err) {
-    return next(new HttpError("Planning trip failed, please try again later.", 500));
+    return next(new HttpError("Planning trip failed, please try again later.", 500, err));
   }
   if ("error" in result) {
     return next(result.error);
@@ -455,7 +460,7 @@ const saveTrip = async (req: SessionReq, res: Response, next: NextFunction) => {
     });
     await trip.save();
   } catch (err) {
-    return next(new HttpError("Saving trip failed, please try again.", 500));
+    return next(new HttpError("Saving trip failed, please try again.", 500, err));
   }
 
   res.status(201).json({
@@ -482,7 +487,7 @@ const getMyTrips = async (req: SessionReq, res: Response, next: NextFunction) =>
       .limit(MAX_LISTED)
       .lean();
   } catch (err) {
-    return next(new HttpError("Fetching trips failed, please try again later.", 500));
+    return next(new HttpError("Fetching trips failed, please try again later.", 500, err));
   }
 
   res.status(200).json({
@@ -513,7 +518,7 @@ const getTripById = async (req: SessionReq<{ tripId: string }>, res: Response, n
   try {
     trip = await Trip.findById(tripId).lean();
   } catch (err) {
-    return next(new HttpError("Fetching trip failed, please try again later.", 500));
+    return next(new HttpError("Fetching trip failed, please try again later.", 500, err));
   }
   if (!trip) {
     return next(new HttpError("Trip not found.", 404));
@@ -548,7 +553,7 @@ const deleteTrip = async (req: SessionReq<{ tripId: string }>, res: Response, ne
   try {
     trip = await Trip.findById(tripId);
   } catch (err) {
-    return next(new HttpError("Deleting trip failed, please try again.", 500));
+    return next(new HttpError("Deleting trip failed, please try again.", 500, err));
   }
   if (!trip) {
     return next(new HttpError("Trip not found.", 404));
@@ -560,7 +565,7 @@ const deleteTrip = async (req: SessionReq<{ tripId: string }>, res: Response, ne
   try {
     await trip.deleteOne();
   } catch (err) {
-    return next(new HttpError("Deleting trip failed, please try again.", 500));
+    return next(new HttpError("Deleting trip failed, please try again.", 500, err));
   }
 
   res.status(200).json({ message: "Trip deleted." });

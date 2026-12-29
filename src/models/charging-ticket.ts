@@ -31,6 +31,9 @@ const chargingTicketSchema = new Schema(
     // The part of amountIdr that the station asks once per session.
     serviceFeeIdr: { type: Number, min: 0 },
     quotedAt: { type: Date },
+    // Only when it has to be paid for real, see services/payment. It is used when PAID.
+    payment: { type: Types.ObjectId, ref: "Payment" },
+    paymentMethod: { type: String },
     targetBatteryPercent: { type: Number, min: 0, max: 100 },
     // Optional "notify me at this battery %" threshold (1–99). When the live
     // batteryPercentage crosses it during charging, the progress timer emits a

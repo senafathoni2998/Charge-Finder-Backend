@@ -5,6 +5,7 @@ import mongoose, { type ClientSession } from "mongoose";
 import HttpError, { toHttpError } from "../../models/http-error";
 import Vehicle from "../../models/vehicle";
 import User from "../../models/user";
+import { batteryLevel } from "../../services/vehicle-battery-service";
 
 const MAX_VEHICLES_PER_USER = 3;
 
@@ -32,7 +33,7 @@ const findOwnVehicle = async (
  * @validates Validates input format and enforces vehicle limit per user
  * @limit Maximum 3 vehicles per user (configurable via MAX_VEHICLES_PER_USER)
  * @transaction Uses MongoDB session to ensure atomic creation of vehicle and user update
- * @body name, connector_type, min_power, userId, batteryCapacity (optional)
+ * @body name, connector_type, min_power, userId, batteryCapacity (optional), batteryPercent (optional)
  * @returns JSON response with created vehicle details
  */
 const addNewVehicle = async (
@@ -54,7 +55,8 @@ const addNewVehicle = async (
   if (!ownerId) {
     return next(new HttpError("Authentication required.", 401));
   }
-  const { name, connector_type, min_power, batteryCapacity } = req.body;
+  const { name, connector_type, min_power, batteryCapacity, batteryPercent } =
+    req.body;
 
   let newVehicle;
   try {
@@ -72,6 +74,7 @@ const addNewVehicle = async (
         connector_type,
         min_power,
         batteryCapacity,
+        ...(batteryPercent !== undefined && batteryLevel(batteryPercent)),
         owner: ownerId,
       });
       await vehicle.save({ session });
@@ -102,7 +105,7 @@ const addNewVehicle = async (
  * @purpose Endpoint for users to modify their registered vehicle information
  * @validates Validates input and ensures user owns the vehicle
  * @authorization Verifies user has permission to update the specified vehicle
- * @body vehicleId, name (optional), connector_type (optional), min_power (optional), userId, batteryCapacity (optional)
+ * @body vehicleId, and what changes: name, connector_type, min_power, batteryCapacity, batteryPercent
  * @returns JSON response with updated vehicle details
  */
 const updateVehicle = async (
@@ -117,8 +120,15 @@ const updateVehicle = async (
     );
   }
 
-  const { vehicleId, name, connector_type, min_power, userId, batteryCapacity } =
-    req.body;
+  const {
+    vehicleId,
+    name,
+    connector_type,
+    min_power,
+    userId,
+    batteryCapacity,
+    batteryPercent,
+  } = req.body;
   const sessionUserId = req.user?.id;
   const effectiveUserId = userId || sessionUserId;
 
@@ -158,11 +168,15 @@ const updateVehicle = async (
     vehicle.batteryCapacity = batteryCapacity;
   }
 
+  if (batteryPercent !== undefined) {
+    vehicle.set(batteryLevel(batteryPercent));
+  }
+
   try {
     await vehicle.save();
   } catch (err) {
     return next(
-      new HttpError("Updating vehicle failed, please try again.", 500)
+      new HttpError("Updating vehicle failed, please try again.", 500, err)
     );
   }
 
@@ -181,7 +195,6 @@ const updateVehicle = async (
  * @authorization Verifies user owns the vehicle before allowing status change
  * @body vehicleId, active (boolean), userId
  * @returns JSON response with updated vehicle details
- * @note Updates lastBatteryUpdatedAt timestamp when activating vehicle
  */
 const setActiveVehicle = async (
   req: Request & { user?: { id: string } },
@@ -224,7 +237,6 @@ const setActiveVehicle = async (
           { $set: { active: false } },
           { session }
         );
-        chosen.lastBatteryUpdatedAt = new Date();
       }
       chosen.active = nextActive;
       return chosen.save({ session });

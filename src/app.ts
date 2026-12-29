@@ -37,6 +37,8 @@ import { ensureStationsSeeded } from "./startup/ensure-stations";
 import { ensureDemoData } from "./startup/ensure-demo-data";
 import { refreshStaleTrust } from "./services/station-check-in-service";
 import { ensureVehicleBatteryDefaults } from "./services/vehicle-battery-service";
+import { sweepPayments } from "./services/payment/payments";
+import { sweepWatches } from "./services/push/station-watch";
 import { sweepCharging } from "./startup/charging-sweep";
 import { createShutdownHandler } from "./startup/shutdown";
 import { requestLogger } from "./middleware/request-logger";
@@ -54,7 +56,9 @@ const vehicleRoutes = require("./routes/vehicle-routes");
 const stationRoutes = require("./routes/station-routes");
 const reservationRoutes = require("./routes/reservation-routes");
 const tripRoutes = require("./routes/trip-routes");
+const paymentRoutes = require("./routes/payment-routes");
 const placeRoutes = require("./routes/place-routes");
+const pushRoutes = require("./routes/push-routes");
 
 const app = express();
 const server = http.createServer(app);
@@ -199,6 +203,9 @@ app.use("/api", rateLimitMiddleware);
 
 app.use("/api/auth", authRoutes);
 
+// Midtrans cannot sign in. See payment-controllers.ts for why that is all right.
+app.use("/api/payments", paymentRoutes);
+
 // Public stations list (no login required). Someone who is signed in also sees where
 // they are charging, so the session still has to be checked.
 app.get("/api/stations", optionalAuthMiddleware, getStations);
@@ -228,65 +235,73 @@ app.use("/api/trips", tripRoutes);
 
 app.use("/api/places", placeRoutes);
 
+app.use("/api/push", pushRoutes);
+
 app.use(notFoundHandler);
 
 app.use(errorHandler);
 
-mongoose
-  .connect(buildMongoUri())
-  .then(() => {
-    connectRedis().then(async () => {
-      logger.info("Connected to MongoDB");
+const start = async () => {
+  await mongoose.connect(buildMongoUri());
+  await connectRedis();
+  logger.info("Connected to MongoDB");
 
-      // Seeding is a migration, not part of booting. It previously ran on every
-      // start of every replica and blocked listen; outside development there is
-      // nothing to seed after the first run.
-      if (config.runMigrations) {
-        await ensureAdminUser();
-        await ensureStationsSeeded();
-        await ensureDemoData();
-        try {
-          await ensureVehicleBatteryDefaults();
-        } catch (err) {
-          logger.error({ err }, "Failed to init vehicle batteries");
-        }
-      } else {
-        logger.info("Skipping seeders (RUN_MIGRATIONS is off)");
-      }
+  // Seeding is a migration, not part of booting. It previously ran on every
+  // start of every replica and blocked listen; outside development there is
+  // nothing to seed after the first run.
+  if (config.runMigrations) {
+    await ensureAdminUser();
+    await ensureStationsSeeded();
+    await ensureDemoData();
+    try {
+      await ensureVehicleBatteryDefaults();
+    } catch (err) {
+      logger.error({ err }, "Failed to init vehicle batteries");
+    }
+  } else {
+    logger.info("Skipping seeders (RUN_MIGRATIONS is off)");
+  }
 
-      // Recover charging sessions whose progress timer died with the previous
-      // process. Until this ran, a restart left every in-flight session
-      // IN_PROGRESS forever with its connector port still reserved.
-      await sweepCharging();
-      // ...and again on a schedule, so a session stranded *during* uptime (a
-      // failed tick, a lost timer) is also released rather than waiting for the
-      // next deploy.
-      const reconcileTimer = setInterval(() => {
-        void sweepCharging();
-        void refreshStaleTrust();
-      }, RECONCILE_INTERVAL_MS);
-      reconcileTimer.unref?.();
+  // Recover charging sessions whose progress timer died with the previous
+  // process. Until this ran, a restart left every in-flight session
+  // IN_PROGRESS forever with its connector port still reserved.
+  await sweepCharging();
+  // ...and again on a schedule, so a session stranded *during* uptime (a
+  // failed tick, a lost timer) is also released rather than waiting for the
+  // next deploy.
+  const reconcileTimer = setInterval(() => {
+    void sweepCharging();
+    void sweepPayments();
+    void sweepWatches();
+    void refreshStaleTrust();
+  }, RECONCILE_INTERVAL_MS);
+  reconcileTimer.unref?.();
 
-      server.listen(config.port, () => {
-        logger.info(`Server is running on port ${config.port}`);
-      });
-
-      const shutdown = createShutdownHandler({
-        server,
-        closeSockets: closeChargingProgressSockets,
-        disconnectMongo: () => mongoose.disconnect(),
-        disconnectRedis: () => disconnectRedis(),
-        exit: (code) => process.exit(code),
-        onDraining: () => {
-          isDraining = true;
-          clearInterval(reconcileTimer);
-        },
-      });
-
-      process.on("SIGTERM", () => void shutdown("SIGTERM"));
-      process.on("SIGINT", () => void shutdown("SIGINT"));
-    });
-  })
-  .catch((err: Error) => {
-    logger.error({ err }, "Database connection failed");
+  server.listen(config.port, () => {
+    logger.info(`Server is running on port ${config.port}`);
+    // Not before: Midtrans can be slow, and nobody needs it to look at the map.
+    void sweepPayments();
   });
+
+  const shutdown = createShutdownHandler({
+    server,
+    closeSockets: closeChargingProgressSockets,
+    disconnectMongo: () => mongoose.disconnect(),
+    disconnectRedis: () => disconnectRedis(),
+    exit: (code) => process.exit(code),
+    onDraining: () => {
+      isDraining = true;
+      clearInterval(reconcileTimer);
+    },
+  });
+
+  process.on("SIGTERM", () => void shutdown("SIGTERM"));
+  process.on("SIGINT", () => void shutdown("SIGINT"));
+};
+
+start().catch((err: unknown) => {
+  logger.fatal({ err }, "The server could not start");
+  // Docker only starts a process again that has ended. One that stayed would keep the
+  // site down, also after the database is back.
+  process.exit(1);
+});

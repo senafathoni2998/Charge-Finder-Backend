@@ -3,6 +3,7 @@ import { validationResult } from "express-validator";
 
 import HttpError, { toHttpError } from "../../../models/http-error";
 import Station from "../../../models/station";
+import { isPayable } from "../../../services/payment/midtrans";
 import { quoteTicketAmount } from "../../../services/payment/pricing";
 import { onlyAtSamples } from "../../../services/real-stations";
 import { quoteRefusal } from "./shared";
@@ -14,7 +15,7 @@ import { quoteRefusal } from "./shared";
  * @behavior Reads the station's own rate card and prices the requested kWh + speed
  * @money Whole rupiah only; the client never supplies or influences an amount
  * @query chargingSpeed, ticketKwh
- * @returns JSON response with the quote
+ * @returns JSON response with the quote, and whether it has to be paid for real
  */
 const getTicketQuote = async (
   req: Request<{ stationId: string }> & { user?: { id: string } },
@@ -55,7 +56,10 @@ const getTicketQuote = async (
     return next(quoteRefusal(result.reason));
   }
 
-  res.status(200).json({ quote: result.quote });
+  res.status(200).json({
+    quote: result.quote,
+    payment: isPayable(result.quote.amountIdr) ? "MIDTRANS" : "SIMULATED",
+  });
 };
 
 export { getTicketQuote };

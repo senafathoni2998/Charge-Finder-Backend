@@ -178,8 +178,9 @@ const stationSchema = new Schema({
   trustUpdatedAt: { type: Date },
   // Worked out together with the score, which takes four people before it says anything.
   reportedBroken: { type: Boolean, default: false },
-  // Raised with every reservation, so that two at the same time cannot both miss the
-  // other one (see controllers/reservation-controllers.ts). Nobody reads it.
+  // Raised with every reservation and every ticket, so that two at the same time cannot
+  // both miss the other one (see controllers/reservation-controllers.ts), nor miss that the
+  // station is being deleted. Nobody reads it.
   reservationSeq: { type: Number, select: false },
   // GeoJSON point for 2dsphere geo-queries ($geoNear). Kept in sync with lat/lng.
   location: { type: pointSchema, index: "2dsphere", default: undefined },

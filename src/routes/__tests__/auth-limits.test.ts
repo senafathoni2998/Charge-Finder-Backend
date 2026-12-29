@@ -29,6 +29,7 @@ jest.mock("../../controllers/auth-controllers", () => ({
 }));
 
 jest.mock("../../controllers/profile-controllers", () => ({
+  emailUpdate: (req: Request, res: Response) => mockAnswer(req, res),
   getChargingHistory: jest.fn(),
   getProfile: jest.fn(),
   passwordUpdate: (req: Request, res: Response) => mockAnswer(req, res),
@@ -75,7 +76,8 @@ beforeAll(async () => {
     req.user = req.session.user;
     next();
   });
-  app.use("/profile", require("../profile-routes"));
+  // Where app.ts has it. An address that the limiter does not know counts differently.
+  app.use("/api/profile", require("../profile-routes"));
   server = app.listen(0);
   await new Promise((resolve) => server.once("listening", resolve));
 });
@@ -393,7 +395,7 @@ describe("changing a password", () => {
   const change = (signedInAs: string, passwordStamp: number) =>
     send(
       "PATCH",
-      "/profile/update-password",
+      "/api/profile/update-password",
       { userId: signedInAs, currentPassword: PASSWORD, newPassword: "rahasia2" },
       { from: HOME, signedInAs, passwordStamp },
     );
@@ -408,5 +410,18 @@ describe("changing a password", () => {
 
     expect(await change("account-1", LIMIT + 1)).toBe(429);
     expect(await change("account-2", 1)).toBe(200);
+  });
+
+  // Both ask for the password, so together they would be twice as many guesses.
+  it("shares its count with changing the address", async () => {
+    const changeEmail = (body: object) =>
+      send("PATCH", "/api/profile/update-email", body, { from: HOME, signedInAs: "account-3" });
+    const right = { email: "new@example.test", currentPassword: PASSWORD };
+    expect(await changeEmail(right)).toBe(200);
+    expect(await changeEmail({ ...right, email: "no address" })).toBe(422);
+    expect(await changeEmail({ email: right.email })).toBe(422);
+    expect(await changeEmail({ ...right, currentPassword: { $ne: "" } })).toBe(422);
+    for (let i = 5; i <= LIMIT; i += 1) await changeEmail(right);
+    expect(await change("account-3", 1)).toBe(429);
   });
 });

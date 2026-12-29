@@ -8,6 +8,7 @@ import User from "../models/user";
 import Vehicle from "../models/vehicle";
 import ChargingHistory from "../models/charging-history";
 import ChargingTicket from "../models/charging-ticket";
+import Payment from "../models/payment";
 import Reservation from "../models/reservation";
 import StationCheckIn from "../models/station-check-in";
 import StationReview from "../models/station-review";
@@ -15,6 +16,8 @@ import Trip from "../models/trip";
 import { clearChargingProgressTimer } from "../realtime/charging-progress";
 import { keepSignedIn } from "../services/account-session";
 import { adjustStationConnectorAvailability } from "../services/charging-ticket-service";
+import { dropTickets, payBack } from "../services/payment/payments";
+import { forgetAccount, forgetDevices } from "../services/push/push";
 import { findStationIssues } from "../services/station-issues";
 import { isDuplicateKeyError } from "../utils/duplicate-key";
 import {
@@ -66,7 +69,7 @@ const getUsers = async (req: Request, res: Response, next: NextFunction) => {
     // presenting a truncated list as the entire user base.
     res.status(200).json({ users, total, limit, offset });
   } catch (err) {
-    return next(new HttpError("Fetching users failed, please try again.", 500));
+    return next(new HttpError("Fetching users failed, please try again.", 500, err));
   }
 };
 
@@ -95,7 +98,7 @@ const createUser = async (req: Request, res: Response, next: NextFunction) => {
   try {
     existingUser = await User.findOne({ email });
   } catch (err) {
-    return next(new HttpError("Creating user failed, please try again.", 500));
+    return next(new HttpError("Creating user failed, please try again.", 500, err));
   }
 
   if (existingUser) {
@@ -108,7 +111,7 @@ const createUser = async (req: Request, res: Response, next: NextFunction) => {
     hashedPassword = await bcrypt.hash(password, 12);
   } catch (err) {
     return next(
-      new HttpError("Could not create user, please try again.", 500)
+      new HttpError("Could not create user, please try again.", 500, err)
     );
   }
 
@@ -127,7 +130,7 @@ const createUser = async (req: Request, res: Response, next: NextFunction) => {
     return next(
       isDuplicateKeyError(err)
         ? new HttpError("User exists already.", 422)
-        : new HttpError("Creating user failed, please try again.", 500)
+        : new HttpError("Creating user failed, please try again.", 500, err)
     );
   }
 
@@ -179,7 +182,7 @@ const updateUser = async (req: Request<{ userId: string }>, res: Response, next:
   try {
     user = await User.findById(userId);
   } catch (err) {
-    return next(new HttpError("Updating user failed, please try again.", 500));
+    return next(new HttpError("Updating user failed, please try again.", 500, err));
   }
 
   if (!user) {
@@ -201,7 +204,7 @@ const updateUser = async (req: Request<{ userId: string }>, res: Response, next:
       existingUser = await User.findOne({ email });
     } catch (err) {
       return next(
-        new HttpError("Updating user failed, please try again.", 500)
+        new HttpError("Updating user failed, please try again.", 500, err)
       );
     }
 
@@ -249,14 +252,15 @@ const updateUser = async (req: Request<{ userId: string }>, res: Response, next:
       user.passwordChangedAt = new Date();
     } catch (err) {
       return next(
-        new HttpError("Updating user failed, please try again.", 500)
+        new HttpError("Updating user failed, please try again.", 500, err)
       );
     }
   }
 
   // Save updated user to database
+  let due: mongoose.Types.ObjectId[];
   try {
-    await mongoose.connection.transaction(async (session) => {
+    due = await mongoose.connection.transaction(async (session) => {
       await user.save({ session });
       if (status === "suspended") {
         // They would keep ports from others, for somebody who cannot sign in.
@@ -265,19 +269,31 @@ const updateUser = async (req: Request<{ userId: string }>, res: Response, next:
           { status: "CANCELLED" },
           { session }
         );
+        // And they could neither use a ticket nor get their money back for it.
+        const tickets = await dropTickets(
+          { user: userId },
+          "The account is suspended.",
+          session
+        );
+        return tickets.due;
       }
+      return [];
     });
   } catch (err) {
     return next(
       isDuplicateKeyError(err)
         ? new HttpError("Email is already in use.", 422)
-        : new HttpError("Updating user failed, please try again.", 500)
+        : new HttpError("Updating user failed, please try again.", 500, err)
     );
   }
 
   if (ownAccount && typeof password === "string") {
     await keepSignedIn(req, user);
   }
+  if (typeof password === "string" || status === "suspended") {
+    await forgetDevices(userId);
+  }
+  for (const payment of due) await payBack(payment);
 
   // Clean up old profile image if it was replaced
   if (req.file && previousImagePath && previousImagePath !== nextImagePath) {
@@ -301,7 +317,8 @@ const updateUser = async (req: Request<{ userId: string }>, res: Response, next:
  * @purpose Admin endpoint to completely remove a user from the system
  * @cascade Deletes the user's vehicles, charging tickets, charging history, reservations
  *   and trips, and gives the port of a running session back. Reviews and condition
- *   reports stay without a name, and the reports without the reporter's position
+ *   reports stay without a name, and the reports without the reporter's position. What
+ *   was paid stays too, without who paid it, and goes back for a ticket that was not used
  * @transaction Uses MongoDB session to ensure atomic deletion of related data
  * @cleanup Removes user's profile image from file system after successful deletion
  * @params userId - User ID from URL params
@@ -323,7 +340,7 @@ const deleteUser = async (req: Request<{ userId: string }>, res: Response, next:
   try {
     user = await User.findById(userId);
   } catch (err) {
-    return next(new HttpError("Deleting user failed, please try again.", 500));
+    return next(new HttpError("Deleting user failed, please try again.", 500, err));
   }
 
   if (!user) {
@@ -334,9 +351,11 @@ const deleteUser = async (req: Request<{ userId: string }>, res: Response, next:
     return next(new HttpError("You can't delete your own account.", 409));
   }
 
-  let endedTickets: string[];
+  let ended: { tickets: string[]; due: mongoose.Types.ObjectId[] };
   try {
-    endedTickets = await mongoose.connection.transaction(async (session) => {
+    ended = await mongoose.connection.transaction(async (session) => {
+      const { due } = await dropTickets({ user: userId }, "The account is gone.", session);
+      await Payment.updateMany({ user: userId }, { $unset: { user: 1 } }, { session });
       const charging = await ChargingTicket.find({
         user: userId,
         chargingStatus: "IN_PROGRESS",
@@ -357,6 +376,7 @@ const deleteUser = async (req: Request<{ userId: string }>, res: Response, next:
       await ChargingHistory.deleteMany({ user: userId }).session(session);
       await Reservation.deleteMany({ user: userId }).session(session);
       await Trip.deleteMany({ user: userId }).session(session);
+      await forgetAccount(userId, session);
 
       // Reviews and condition reports are about the station, so they stay, under an id
       // that is nobody's. One id for the whole account: the trust score counts people,
@@ -376,13 +396,14 @@ const deleteUser = async (req: Request<{ userId: string }>, res: Response, next:
 
       await User.deleteOne({ _id: userId }).session(session);
 
-      return charging.map((ticket) => ticket.id);
+      return { tickets: charging.map((ticket) => ticket.id), due };
     });
   } catch (err) {
-    return next(new HttpError("Deleting user failed, please try again.", 500));
+    return next(new HttpError("Deleting user failed, please try again.", 500, err));
   }
 
-  endedTickets.forEach(clearChargingProgressTimer);
+  ended.tickets.forEach(clearChargingProgressTimer);
+  for (const payment of ended.due) await payBack(payment);
 
   if (user.image) {
     await deletePublicImageFile(user.image);
@@ -401,7 +422,7 @@ const getStationIssues = async (
     res.status(200).json(await findStationIssues());
   } catch (err) {
     return next(
-      new HttpError("Checking the stations failed, please try again.", 500),
+      new HttpError("Checking the stations failed, please try again.", 500, err),
     );
   }
 };

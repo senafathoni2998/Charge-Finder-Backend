@@ -155,7 +155,7 @@ export const buildReviewPayload = (
   review: Record<string, unknown>
 ): Record<string, unknown> => {
   const rawUser = review.user;
-  let user: Record<string, unknown> | null = null;
+  let user: Record<string, unknown> | null;
   // A *populated* user ref is a plain object carrying name/image. A bare ObjectId is
   // also typeof "object", so exclude ObjectId/Buffer here: otherwise resolveId would
   // read `ObjectId.id` (the raw 12-byte Buffer) and UTF-8-decode it into a garbage

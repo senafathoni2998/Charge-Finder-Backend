@@ -9,7 +9,7 @@ import User from "../../models/user";
 import HttpError from "../../models/http-error";
 import { validationResult } from "express-validator";
 import bcrypt from "bcryptjs";
-// @ts-ignore
+// @ts-expect-error it comes without types
 import jwt from "jsonwebtoken";
 import { getPublicImagePathFromFile } from "../../utils/image-paths";
 
@@ -25,6 +25,9 @@ jest.mock("bcryptjs", () => ({
 jest.mock("jsonwebtoken", () => ({
   sign: jest.fn(),
 }));
+
+// Tested against a real database, in src/__dbtests__/push.test.ts.
+jest.mock("../../services/push/push", () => ({ forgetDevices: jest.fn() }));
 
 jest.mock("../../utils/image-paths", () => ({
   getPublicImagePathFromFile: jest.fn(),
@@ -82,6 +85,7 @@ describe("auth-controllers", () => {
     req = {
         body: {},
         session: {
+            cookie: {},
             regenerate: jest.fn((cb) => cb(null)),
             destroy: jest.fn((cb) => cb(null)),
             save: jest.fn((cb) => cb(null)),
@@ -335,9 +339,8 @@ describe("auth-controllers", () => {
   describe("logout", () => {
       it("destroys session and clears cookie", async () => {
           const res = buildRes();
-          const next = jest.fn();
 
-          await logout(req, res as any, next);
+          await logout(req, res as any);
 
           expect(req.session.destroy).toHaveBeenCalled();
           expect(res.clearCookie).toHaveBeenCalledWith("sid");
@@ -348,7 +351,7 @@ describe("auth-controllers", () => {
       it("does not say it is done when the session could not be reached", async () => {
           const res = buildRes();
 
-          await logout({} as any, res as any, jest.fn());
+          await logout({} as any, res as any);
 
           expect(res.status).toHaveBeenCalledWith(503);
           expect(res.json).toHaveBeenCalledWith({ message: "Logout failed" });

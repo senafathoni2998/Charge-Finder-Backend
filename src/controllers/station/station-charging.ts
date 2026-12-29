@@ -7,4 +7,5 @@ export { getActiveTicketForStation } from "./charging/active-ticket";
 export { startCharging } from "./charging/start-charging";
 export { updateChargingProgress } from "./charging/update-progress";
 export { cancelCharging } from "./charging/cancel-charging";
+export { cancelTicket } from "./charging/cancel-ticket";
 export { completeCharging } from "./charging/complete-charging";

@@ -12,6 +12,7 @@ export {
   updateChargingProgress,
   completeCharging,
   cancelCharging,
+  cancelTicket,
 } from "./station/station-charging";
 export {
   getStations,
@@ -25,6 +26,7 @@ export {
   deleteMyStationReview,
   adminDeleteStationReview,
 } from "./station/station-reviews";
+export { getWatch, unwatchStation, watchStation } from "./station/station-watches";
 export {
   createStationCheckIn,
   listStationCheckIns,

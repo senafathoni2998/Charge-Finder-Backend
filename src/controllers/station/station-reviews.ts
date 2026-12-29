@@ -148,7 +148,7 @@ const listStationReviews = async (
     });
   } catch (err) {
     return next(
-      new HttpError("Fetching reviews failed, please try again later.", 500)
+      new HttpError("Fetching reviews failed, please try again later.", 500, err)
     );
   }
 };
@@ -191,7 +191,7 @@ const getMyStationReview = async (
       .lean();
   } catch (err) {
     return next(
-      new HttpError("Fetching your review failed, please try again later.", 500)
+      new HttpError("Fetching your review failed, please try again later.", 500, err)
     );
   }
 
@@ -234,7 +234,7 @@ const createOrUpdateStationReview = async (
   const { rating, comment } = req.body;
 
   let reviewDoc;
-  let created = false;
+  let created: boolean;
   try {
     const stationExists = await Station.exists({ _id: stationId });
     if (!stationExists) {
@@ -274,7 +274,7 @@ const createOrUpdateStationReview = async (
     created = !result.lastErrorObject?.updatedExisting;
   } catch (err) {
     return next(
-      new HttpError("Saving your review failed, please try again.", 500)
+      new HttpError("Saving your review failed, please try again.", 500, err)
     );
   }
 
@@ -326,7 +326,7 @@ const deleteMyStationReview = async (
     });
   } catch (err) {
     return next(
-      new HttpError("Deleting your review failed, please try again.", 500)
+      new HttpError("Deleting your review failed, please try again.", 500, err)
     );
   }
 
@@ -368,7 +368,7 @@ const adminDeleteStationReview = async (
     deleted = await StationReview.findByIdAndDelete(reviewId);
   } catch (err) {
     return next(
-      new HttpError("Deleting review failed, please try again.", 500)
+      new HttpError("Deleting review failed, please try again.", 500, err)
     );
   }
 

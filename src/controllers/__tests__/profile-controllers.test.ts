@@ -25,6 +25,9 @@ jest.mock("../../services/charging-history-service", () => ({
   fetchChargingHistoryForUser: jest.fn(),
 }));
 
+// Tested against a real database, in src/__dbtests__/push.test.ts.
+jest.mock("../../services/push/push", () => ({ forgetDevices: jest.fn() }));
+
 jest.mock("../../utils/image-paths", () => ({
   deletePublicImageFile: jest.fn(),
   getPublicImagePathFromFile: jest.fn(),
@@ -205,6 +208,7 @@ describe("profile-controllers", () => {
     describe("other devices", () => {
         const change = async (regenerate: jest.Mock) => {
             req.body = { currentPassword: "pw", newPassword: "new" };
+            req.session.cookie = {};
             req.session.regenerate = regenerate;
             req.session.save = jest.fn((done) => done());
             const user: any = { id: "u1", name: "Budi", password: "hashed" };

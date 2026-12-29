@@ -188,6 +188,10 @@ export const recordChargingHistory = async ({
     amountIdr: normalizeQuantity(ticketSnapshot.amountIdr),
     pricePerKwhIdr: normalizeQuantity(ticketSnapshot.pricePerKwhIdr),
     serviceFeeIdr: normalizeQuantity(ticketSnapshot.serviceFeeIdr),
+    paymentMethod:
+      typeof ticketSnapshot.paymentMethod === "string"
+        ? ticketSnapshot.paymentMethod
+        : undefined,
     startedAt: startedAt ?? undefined,
     endedAt: endedAtDate,
     outcome,

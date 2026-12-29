@@ -187,7 +187,7 @@ export const call = async (
     file,
     session,
   }: {
-    user?: { _id: Types.ObjectId };
+    user?: { _id: Types.ObjectId; role?: string | null };
     body?: Record<string, unknown>;
     params?: Record<string, unknown>;
     query?: Record<string, unknown>;
@@ -213,7 +213,7 @@ export const call = async (
     if (!(err instanceof HttpError)) throw err;
     answer = { status: err.code, body: { message: err.message } };
   };
-  const who = user && { id: String(user._id) };
+  const who = user && { id: String(user._id), role: user.role };
   const req = { user: who, session: session ?? { user: who }, body, params, query, file };
   await handler(req as never, res as never, next as never);
   if (!answer) throw new Error("The controller did not answer.");
