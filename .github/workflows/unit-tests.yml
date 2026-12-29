@@ -10,6 +10,9 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # All of this takes a few minutes. Without a limit, a run that never ends stays yellow
+    # for six hours, and says nothing.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 

@@ -71,14 +71,15 @@ import { refreshStaleTrust } from "../services/station-check-in-service";
 
 const APP = "http://localhost:5173";
 const everyFiveMinutes = jest.fn();
-let server: http.Server;
+const servers: http.Server[] = [];
 let sweptAtStart: number;
 
 beforeAll(async () => {
   const createServer = http.createServer;
   const started = new Promise<void>((resolve) => {
     jest.spyOn(http, "createServer").mockImplementation(((app: http.RequestListener) => {
-      server = createServer(app);
+      const server = createServer(app);
+      servers.push(server);
       const listen = server.listen.bind(server);
       // Any free port, instead of the one the real server uses.
       server.listen = ((_port: number, ready: () => void) =>
@@ -107,14 +108,17 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  // A request that never got an answer would keep the whole run waiting.
-  server.closeAllConnections();
-  await new Promise((resolve) => server.close(resolve));
+  // All of them: starting the app again, further down, makes another one each time. One that
+  // still listens, or a request without an answer, keeps the whole run waiting for ever.
+  for (const server of servers) {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
   jest.restoreAllMocks();
 });
 
 const ask = async (method: string, path: string, headers: Record<string, string>) => {
-  const { port } = server.address() as AddressInfo;
+  const { port } = servers[0].address() as AddressInfo;
   const response = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers });
   return { status: response.status, body: await response.json() };
 };
