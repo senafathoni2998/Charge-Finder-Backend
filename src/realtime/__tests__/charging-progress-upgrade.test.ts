@@ -174,7 +174,7 @@ describe("charging progress WebSocket upgrade — who is asking", () => {
 
   afterEach(() => handleUpgrade.mockRestore());
 
-  const session = { user: { id: "u1", username: "Budi", role: "user" as const } };
+  const session = { user: { id: "u1", role: "user" as const } };
   const signedIn = () => ({ ...buildRequest("https://app.test"), session });
 
   // No Express middleware runs here, so a session from before a password change
@@ -254,7 +254,7 @@ describe("charging progress WebSocket upgrade — who is asking", () => {
 // an unhandled rejection, and that ends the whole process. One driver opening a station
 // page was enough, whenever the database could read but not write.
 describe("charging progress WebSocket, what a new socket is told first", () => {
-  const session = { user: { id: "u1", username: "Budi", role: "user" as const } };
+  const session = { user: { id: "u1", role: "user" as const } };
   const findOne = ChargingTicket.findOne as jest.Mock;
   const buildPayload = buildChargingTicketPayload as jest.Mock;
   let handleUpgrade: jest.SpyInstance;
@@ -395,7 +395,7 @@ describe("charging progress WebSocket, what a new socket is told first", () => {
 // A phone that loses its signal says nothing, and neither does a password change. Both
 // used to leave the socket open for good.
 describe("charging progress WebSocket, for as long as it is open", () => {
-  const session = { user: { id: "u1", username: "Budi", role: "user" as const } };
+  const session = { user: { id: "u1", role: "user" as const } };
   const cookie = "sid=s%3Aabc.signature";
   let handleUpgrade: jest.SpyInstance;
 
@@ -528,7 +528,7 @@ describe("charging progress WebSocket, over a real connection", () => {
     isAllowedOriginMock.mockReturnValue(true);
     checkAccountMock.mockResolvedValue({
       ok: true,
-      user: { id: "u1", username: "Budi", role: "user" },
+      user: { id: "u1", role: "user" },
     });
     (ChargingTicket.findOne as jest.Mock).mockReturnValue({ sort: async () => null });
 

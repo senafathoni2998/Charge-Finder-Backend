@@ -200,6 +200,7 @@ export const call = async (
   const res = {
     set: () => res,
     vary: () => res,
+    clearCookie: () => res,
     json: (json: unknown) => {
       answer = { status: 200, body: json };
     },

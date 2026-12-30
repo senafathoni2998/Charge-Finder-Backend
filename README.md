@@ -398,6 +398,8 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 | PATCH | `/api/profile/update-password` | auth | Change password after verifying the current one |
 | PATCH | `/api/profile/update-email` | auth | Change the address to sign in with (`email`, `currentPassword`). Shares its limit with the one above |
 | PATCH | `/api/profile/update-profile` | auth | Update name/region/image (multipart) |
+| GET | `/api/profile/export` | auth | A copy of everything that the app keeps about the caller, as JSON. Without the password and the keys of devices |
+| POST | `/api/profile/delete-account` | auth | Deletes the account (`currentPassword`) and what belongs to it. Reviews and condition reports stay without a name. Not for admins. Shares its limit with changing the password |
 
 ### Admin — `/api/admin`
 

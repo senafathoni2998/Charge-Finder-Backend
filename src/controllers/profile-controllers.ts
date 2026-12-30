@@ -7,6 +7,8 @@ import {
   fetchChargingHistoryBetween,
   fetchChargingHistoryForUser,
 } from "../services/charging-history-service";
+import { deleteAccount } from "../services/delete-account";
+import { collectOwnData } from "../services/own-data";
 import { forgetDevices } from "../services/push/push";
 import { DEMO_USER } from "../startup/data/demo-data";
 import { isDuplicateKeyError } from "../utils/duplicate-key";
@@ -330,6 +332,76 @@ const profileUpdate = async (
   res.status(200).json({ message: "Profile updated successfully!" });
 };
 
+/**
+ * Gives somebody a copy of everything that the app keeps about them
+ *
+ * @purpose Endpoint for people to take their data along, or to see what there is
+ * @returns JSON, which the app saves as a file. Without the password and the keys of devices
+ */
+const getOwnData = async (req: Request, res: Response, next: NextFunction) => {
+  const userId = req.session?.user?.id;
+  if (!userId) {
+    return next(new HttpError("Not authenticated.", 401));
+  }
+
+  try {
+    const user = await User.findById(userId).lean();
+    if (!user) {
+      throw new HttpError("User not found.", 404);
+    }
+    const copy = await collectOwnData(user);
+    res.set("Cache-Control", "no-store");
+    res.status(200).json(copy);
+  } catch (err) {
+    next(toHttpError(err, "Collecting your data failed, please try again."));
+  }
+};
+
+/**
+ * Deletes the account of whoever asks for it
+ *
+ * @purpose Endpoint for people to leave, without having to ask an admin
+ * @security Needs the current password. A phone that is still signed in is not enough
+ * @body currentPassword
+ * @cascade What goes and what stays: services/delete-account.ts
+ */
+const deleteOwnAccount = async (req: Request, res: Response, next: NextFunction) => {
+  if (!validationResult(req).isEmpty()) {
+    return next(
+      new HttpError("Invalid inputs passed, please check your data.", 422)
+    );
+  }
+  const userId = req.session?.user?.id;
+  if (!userId) {
+    return next(new HttpError("Not authenticated.", 401));
+  }
+
+  try {
+    const user = await User.findById(userId);
+    if (!user) {
+      throw new HttpError("User not found.", 404);
+    }
+    if (!(await bcrypt.compare(req.body.currentPassword, user.password))) {
+      throw new HttpError("Current password is incorrect.", 401);
+    }
+    if (user.role === "admin") {
+      throw new HttpError("An admin can only be deleted by another admin.", 409);
+    }
+    if (user.email === DEMO_USER.email) {
+      throw new HttpError("The example account cannot be deleted.", 403);
+    }
+    await deleteAccount(user.id);
+  } catch (err) {
+    return next(toHttpError(err, "Deleting your account failed, please try again."));
+  }
+
+  // Whether or not it can be ended: a session without an account opens nothing any more.
+  req.session.destroy(() => {
+    res.clearCookie("sid");
+    res.status(200).json({ message: "Your account is deleted." });
+  });
+};
+
 // What a request without a period gets. The app looks in it for how the last session
 // ended, when it was not there to see it.
 const RECENT_HISTORY_MS = 3 * 24 * 60 * 60 * 1000;
@@ -399,4 +471,6 @@ export {
   profileUpdate,
   getProfile,
   getChargingHistory,
+  getOwnData,
+  deleteOwnAccount,
 };

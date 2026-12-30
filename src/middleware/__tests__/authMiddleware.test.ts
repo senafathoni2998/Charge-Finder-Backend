@@ -113,7 +113,6 @@ describe("authMiddleware", () => {
     it("sets req.user and calls next if session.user is present", async () => {
       const mockUser = {
         id: "user-123",
-        username: "testuser",
         role: "user" as const,
       };
       const req = buildReq({
@@ -221,7 +220,7 @@ describe("authMiddleware", () => {
       expect(res.status).not.toHaveBeenCalled();
       return req.user;
     };
-    const session = { user: { id: "u1", username: "Budi", role: "user" } };
+    const session = { user: { id: "u1", role: "user" } };
 
     it("knows someone who is signed in", async () => {
       expect(await visit(session)).toEqual(session.user);
@@ -272,7 +271,6 @@ describe("authMiddleware", () => {
     it("returns 403 if user role is not admin", () => {
       const mockUser = {
         id: "user-123",
-        username: "regularuser",
         role: "user" as const,
       };
       const req = buildReq({
@@ -292,7 +290,6 @@ describe("authMiddleware", () => {
     it("sets req.user and calls next if user is admin", () => {
       const adminUser = {
         id: "admin-123",
-        username: "adminuser",
         role: "admin" as const,
       };
       const req = buildReq({

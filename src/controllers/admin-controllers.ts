@@ -5,19 +5,11 @@ import mongoose from "mongoose";
 
 import HttpError from "../models/http-error";
 import User from "../models/user";
-import Vehicle from "../models/vehicle";
-import ChargingHistory from "../models/charging-history";
-import ChargingTicket from "../models/charging-ticket";
-import Payment from "../models/payment";
 import Reservation from "../models/reservation";
-import StationCheckIn from "../models/station-check-in";
-import StationReview from "../models/station-review";
-import Trip from "../models/trip";
-import { clearChargingProgressTimer } from "../realtime/charging-progress";
 import { keepSignedIn } from "../services/account-session";
-import { adjustStationConnectorAvailability } from "../services/charging-ticket-service";
+import { deleteAccount } from "../services/delete-account";
 import { dropTickets, payBack } from "../services/payment/payments";
-import { forgetAccount, forgetDevices } from "../services/push/push";
+import { forgetDevices } from "../services/push/push";
 import { findStationIssues } from "../services/station-issues";
 import { isDuplicateKeyError } from "../utils/duplicate-key";
 import {
@@ -315,12 +307,7 @@ const updateUser = async (req: Request<{ userId: string }>, res: Response, next:
  * Deletes a user and what the app kept about them
  * 
  * @purpose Admin endpoint to completely remove a user from the system
- * @cascade Deletes the user's vehicles, charging tickets, charging history, reservations
- *   and trips, and gives the port of a running session back. Reviews and condition
- *   reports stay without a name, and the reports without the reporter's position. What
- *   was paid stays too, without who paid it, and goes back for a ticket that was not used
- * @transaction Uses MongoDB session to ensure atomic deletion of related data
- * @cleanup Removes user's profile image from file system after successful deletion
+ * @cascade What goes and what stays: services/delete-account.ts
  * @params userId - User ID from URL params
  * @returns JSON response confirming deletion
  */
@@ -351,62 +338,10 @@ const deleteUser = async (req: Request<{ userId: string }>, res: Response, next:
     return next(new HttpError("You can't delete your own account.", 409));
   }
 
-  let ended: { tickets: string[]; due: mongoose.Types.ObjectId[] };
   try {
-    ended = await mongoose.connection.transaction(async (session) => {
-      const { due } = await dropTickets({ user: userId }, "The account is gone.", session);
-      await Payment.updateMany({ user: userId }, { $unset: { user: 1 } }, { session });
-      const charging = await ChargingTicket.find({
-        user: userId,
-        chargingStatus: "IN_PROGRESS",
-      }).session(session);
-      await ChargingTicket.deleteMany({ user: userId }).session(session);
-      for (const ticket of charging) {
-        if (ticket.portReserved && ticket.connectorType) {
-          await adjustStationConnectorAvailability(
-            String(ticket.station),
-            ticket.connectorType,
-            1,
-            session
-          );
-        }
-      }
-
-      await Vehicle.deleteMany({ owner: userId }).session(session);
-      await ChargingHistory.deleteMany({ user: userId }).session(session);
-      await Reservation.deleteMany({ user: userId }).session(session);
-      await Trip.deleteMany({ user: userId }).session(session);
-      await forgetAccount(userId, session);
-
-      // Reviews and condition reports are about the station, so they stay, under an id
-      // that is nobody's. One id for the whole account: the trust score counts people,
-      // and a station has one review per person.
-      const nobody = new mongoose.Types.ObjectId();
-      const options = { session, timestamps: false };
-      await StationReview.updateMany(
-        { user: userId },
-        { $set: { user: nobody } },
-        options
-      );
-      await StationCheckIn.updateMany(
-        { user: userId },
-        { $set: { user: nobody }, $unset: { reportedFrom: 1 } },
-        options
-      );
-
-      await User.deleteOne({ _id: userId }).session(session);
-
-      return { tickets: charging.map((ticket) => ticket.id), due };
-    });
+    await deleteAccount(user.id);
   } catch (err) {
     return next(new HttpError("Deleting user failed, please try again.", 500, err));
-  }
-
-  ended.tickets.forEach(clearChargingProgressTimer);
-  for (const payment of ended.due) await payBack(payment);
-
-  if (user.image) {
-    await deletePublicImageFile(user.image);
   }
 
   res.status(200).json({ message: "User deleted successfully!" });

@@ -19,7 +19,7 @@ const accountInDatabase = (account: unknown) => {
 };
 
 const CHANGED = new Date("2026-12-26T03:00:00.000Z");
-const user = { id: "u1", username: "Budi", role: "user" as const };
+const user = { id: "u1", role: "user" as const };
 
 beforeEach(() => findById.mockReset());
 
@@ -163,15 +163,13 @@ describe("startSession", () => {
   it("signs in under a new session id, stamped with the current password", async () => {
     const { req, fresh, old } = request();
 
-    await startSession(req, {
-      id: "u1",
-      name: "Budi",
-      role: "admin",
-      passwordChangedAt: CHANGED,
-    });
+    const account = { id: "u1", name: "Budi", role: "admin", passwordChangedAt: CHANGED } as const;
+    await startSession(req, account);
 
     expect(old.regenerate).toHaveBeenCalled();
-    expect(fresh.user).toEqual({ id: "u1", username: "Budi", role: "admin" });
+    // Not the name: a session of a device that never comes back would keep it for a month
+    // after the account is deleted.
+    expect(fresh.user).toEqual({ id: "u1", role: "admin" });
     expect(fresh.passwordStamp).toBe(CHANGED.getTime());
     expect(fresh.save).toHaveBeenCalled();
   });
@@ -182,15 +180,23 @@ describe("startSession", () => {
     ["admin", 1],
   ] as const)("lasts for as long as a %s stays away: %i days", async (role, days) => {
     const { req, fresh } = request();
-    await startSession(req, { id: "u1", name: "Budi", role });
+    await startSession(req, { id: "u1", role });
     expect(fresh.cookie).toEqual({ maxAge: days * 24 * 60 * 60 * 1000 });
     // Nothing to extend for the next hour.
     expect(Date.now() - (fresh.extendedAt as number)).toBeLessThan(5000);
   });
 
+  // Those from before kept it, for up to a month.
+  it("takes the name out of an older session", async () => {
+    accountInDatabase({ role: "user" });
+    const old = { user: { id: "u1", username: "Budi", role: "user" } };
+    expect(await checkAccount(old as never)).toEqual({ ok: true, user: { id: "u1", role: "user" } });
+    expect(old.user).toEqual({ id: "u1", role: "user" });
+  });
+
   it("makes a session that checkAccount accepts, also for a password never changed", async () => {
     const { req, fresh } = request();
-    await startSession(req, { id: "u1", name: "Budi" });
+    await startSession(req, { id: "u1" });
     accountInDatabase({ role: "user" });
 
     expect(await checkAccount(fresh as never)).toMatchObject({ ok: true });
@@ -200,7 +206,7 @@ describe("startSession", () => {
     "reports a session store that fails on %s",
     async (step) => {
       await expect(
-        startSession(request(step).req, { id: "u1", name: "Budi" }),
+        startSession(request(step).req, { id: "u1" }),
       ).rejects.toThrow("redis");
     },
   );
