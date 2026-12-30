@@ -68,6 +68,8 @@ const envSchema = z.object({
   NOMINATIM_USER_AGENT: z.string().optional(),
   // Distances by road
   ROUTING_URL: optionalUrl,
+  // How to drive somewhere, step by step
+  DIRECTIONS_URL: optionalUrl,
 
   // Email with a link for a new password
   APP_URL: optionalUrl,
@@ -156,6 +158,8 @@ export const config = {
   },
   // A server with OSRM, for distances by road. Without one they are estimates.
   routing: { url: env.ROUTING_URL?.replace(/\/+$/, "") },
+  // A server with Valhalla, for directions while driving. Without one there are none.
+  directions: { url: env.DIRECTIONS_URL?.replace(/\/+$/, "") },
 
   // Where people open the app, for the links in an email.
   appUrl: env.APP_URL,

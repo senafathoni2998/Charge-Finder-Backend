@@ -58,6 +58,7 @@ const mockHandlers = () =>
   new Proxy({}, { get: () => (req: Request, res: Response) => mockReached(req, res) });
 jest.mock("../controllers/admin-controllers", () => mockHandlers());
 jest.mock("../controllers/auth-controllers", () => mockHandlers());
+jest.mock("../controllers/directions-controllers", () => mockHandlers());
 jest.mock("../controllers/profile-controllers", () => mockHandlers());
 jest.mock("../controllers/reservation-controllers", () => mockHandlers());
 jest.mock("../controllers/station-controllers", () => mockHandlers());
@@ -175,6 +176,13 @@ describe("the public station pages", () => {
       ).toMatchObject({ status: 200, body: { reached: true } });
     },
   );
+
+  it("and the way to them need no account", async () => {
+    expect(await ask("POST", "/api/directions", { Origin: APP })).toMatchObject({
+      status: 200,
+      body: { reached: true },
+    });
+  });
 });
 
 // Every proxy adds the address it was called from. Believing one too few makes all
