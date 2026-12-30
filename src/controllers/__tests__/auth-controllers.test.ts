@@ -361,7 +361,7 @@ describe("auth-controllers", () => {
 
   describe("getSession", () => {
       const ask = async (account: unknown) => {
-          req.session.user = { id: "u1", username: "Budi", role: "admin" };
+          req.session.user = { id: "u1", role: "admin" };
           req.sessionID = "sid123";
           UserMock.findById.mockReturnValue({
               select: () => ({
@@ -381,7 +381,7 @@ describe("auth-controllers", () => {
           expect(res.status).toHaveBeenCalledWith(200);
           // Without the session's id: scripts on the page are not supposed to see it.
           expect(res.json).toHaveBeenCalledWith({
-              user: { id: "u1", username: "Budi", role: "user" },
+              user: { id: "u1", role: "user" },
               isLoggedIn: true
           });
       });

@@ -198,7 +198,7 @@ describe("deleting a user", () => {
     const { user } = await makeCharging(station._id);
     await leaveTraces(user._id, station._id);
     const before = await rowsWith(user.id);
-    const last = jest.spyOn(User, "deleteOne").mockImplementationOnce(() => {
+    const last = jest.spyOn(User, "findOneAndDelete").mockImplementationOnce(() => {
       throw new Error("mongo down");
     });
 

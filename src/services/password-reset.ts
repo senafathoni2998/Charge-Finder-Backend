@@ -7,7 +7,8 @@ import { canSendEmail, sendEmail } from "./email";
 
 const jwt = require("jsonwebtoken");
 
-type Account = { id: string; email: string; password: string };
+// Without a password it is the first one that they choose.
+type Account = { id: string; email: string; password?: string | null };
 
 // Without the name of the account. Anybody can sign up with the address of somebody else,
 // and what they fill in as a name would arrive there with ours under it.

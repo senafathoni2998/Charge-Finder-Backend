@@ -24,6 +24,15 @@ const passwordRateLimit = createRateLimitMiddleware({
   identityFrom: (req) => req.user?.id,
 });
 
+// Reads everything there is about somebody, so not over and over.
+const copyRateLimit = createRateLimitMiddleware({
+  windowMs: config.rateLimit.signupWindowMs,
+  max: config.rateLimit.signupMax,
+  keyPrefix: "own-data",
+  together: true,
+  identityFrom: (req) => req.user?.id,
+});
+
 router.get("/", profileControllers.getProfile);
 router.get("/charging-history", profileControllers.getChargingHistory);
 
@@ -44,6 +53,19 @@ router.patch(
   passwordRateLimit,
   [emailField(), check("currentPassword").isString().notEmpty()],
   profileControllers.emailUpdate
+);
+
+router.get("/export", copyRateLimit, profileControllers.getOwnData);
+
+// Asks for the password as well, so it counts together with the two above.
+router.post(
+  "/delete-account",
+  passwordRateLimit,
+  [
+    check("currentPassword").optional().isString().notEmpty(),
+    check("email").optional().isString().notEmpty(),
+  ],
+  profileControllers.deleteOwnAccount
 );
 
 router.patch(

@@ -9,6 +9,11 @@ import {
 } from "../middleware/loginRateLimit";
 import { addressOf, createRateLimitMiddleware } from "../middleware/rateLimit";
 import { config } from "../config";
+import {
+  beginWithGoogle,
+  getOptions,
+  returnFromGoogle,
+} from "../controllers/google-controllers";
 import { emailField } from "./validators";
 
 const express = require("express");
@@ -124,6 +129,11 @@ router.post(
 router.post("/logout", authControllers.logout);
 
 router.get("/session", authControllers.getSession);
+
+router.get("/options", getOptions);
+// The browser itself goes to these two. They answer with another page, also when it fails.
+router.get("/google", beginWithGoogle);
+router.get("/google/callback", returnFromGoogle);
 
 // router.post("/me", authControllers.getMe);
 

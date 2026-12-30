@@ -11,6 +11,7 @@ import {
   sendResetLink,
 } from "../services/password-reset";
 import { forgetDevices } from "../services/push/push";
+import { DEMO_USER } from "../startup/data/demo-data";
 import { isDuplicateKeyError } from "../utils/duplicate-key";
 import { getPublicImagePathFromFile } from "../utils/image-paths";
 import { languageOf } from "../utils/language";
@@ -215,11 +216,14 @@ const answerSignedIn = async (
   const token = jwt.sign({ userId: id, email, name }, config.jwtSecret, {
     expiresIn: "1d",
   });
-  const { password: _, ...userWithoutPassword } = account.toObject({
+  const { password, ...userWithoutPassword } = account.toObject({
     getters: true,
   });
   await startSession(req, account);
-  res.status(200).json({ message, user: { id, ...userWithoutPassword, token } });
+  res.status(200).json({
+    message,
+    user: { id, ...userWithoutPassword, hasPassword: Boolean(password), token },
+  });
 };
 
 /**
@@ -260,8 +264,8 @@ const login = async (req: Request, res: Response, next: NextFunction) => {
   // Compare the provided password with the hashed password stored in the database
   let isValidPassword: boolean;
   try {
-    // Without an account as well. Refusing that at once told who has one.
-    isValidPassword = await isPassword(password, identifiedUser?.password);
+    // Without an account as well, or without a password. Refusing that at once told who has one.
+    isValidPassword = await isPassword(password, identifiedUser?.password ?? undefined);
   } catch (err) {
     // If an error occurs during password comparison, forward a 500 error
     const error = new HttpError(
@@ -325,7 +329,10 @@ const forgotPassword = async (req: Request, res: Response, next: NextFunction) =
     message: "If there is an account with this email address, a link is on its way.",
   });
   // After the answer. The time that it takes would tell who has an account.
-  if (account) await sendResetLink(account, languageOf(req));
+  // Not for the example account: everybody shares it, and its mailbox is not ours.
+  if (account && account.email !== DEMO_USER.email) {
+    await sendResetLink(account, languageOf(req));
+  }
 };
 
 /**
@@ -349,17 +356,27 @@ const resetPassword = async (req: Request, res: Response, next: NextFunction) =>
   let account;
   try {
     const found = await findByResetToken(token);
+    const isInside = found !== null && req.session?.user?.id === found.id;
     if (found?.status === "suspended") {
       return next(new HttpError("This account is suspended.", 403));
     }
     account =
       found &&
       (await User.findOneAndUpdate(
-        // Not when the link was used by somebody else since we looked.
-        { _id: found._id, password: found.password },
+        // Not when the link was used by somebody else since we looked, or when the account
+        // moved to another address. Null finds one that never had a password.
+        { _id: found._id, password: found.password ?? null, email: found.email },
         {
-          password: await bcrypt.hash(password, 12),
-          passwordChangedAt: new Date(),
+          $set: {
+            password: await bcrypt.hash(password, 12),
+            passwordChangedAt: new Date(),
+            // The link was sent there.
+            emailProvenAt: new Date(),
+          },
+          // Whoever came in with Google can have been another owner of this mailbox. Not
+          // when it is the same person, who is still inside. And if Google runs the mailbox,
+          // all it takes to have it back is to come in with it once more.
+          ...(!isInside && { $unset: { googleId: 1 } }),
         },
         { returnDocument: "after" },
       ));

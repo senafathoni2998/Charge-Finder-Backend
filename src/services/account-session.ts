@@ -109,14 +109,15 @@ export const checkAccount = async (
 
   // Role comes from the database, not the login-time snapshot, so a demotion
   // applies to the very next request.
-  const role = account.role ?? sessionUser.role;
-  keepGoing(session, role);
-  return { ok: true, user: { ...sessionUser, role } };
+  const user = { id: sessionUser.id, role: account.role ?? sessionUser.role };
+  // A session from before January 2027 has the name in it as well. See startSession.
+  if ("username" in sessionUser) session.user = user;
+  keepGoing(session, user.role);
+  return { ok: true, user };
 };
 
 type SignedInAccount = {
   id: string;
-  name: string;
   role?: "admin" | "user" | null;
   passwordChangedAt?: Date | null;
 };
@@ -131,7 +132,8 @@ export const startSession = async (
   });
 
   const role = account.role ?? "user";
-  req.session.user = { id: account.id, username: account.name, role };
+  // Not the name. Nothing asks for it, and it would outlive the account in here.
+  req.session.user = { id: account.id, role };
   extend(req.session, role);
   req.session.passwordStamp = stampOf(account.passwordChangedAt);
 

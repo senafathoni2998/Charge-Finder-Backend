@@ -3,7 +3,6 @@ declare global {
     interface Request {
       user?: {
         id: string;
-        username: string;
         role: "admin" | "user";
       };
     }

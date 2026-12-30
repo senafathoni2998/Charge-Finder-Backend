@@ -352,6 +352,7 @@ describe("admin-controllers", () => {
         const mockUser = {
             email: "old@test.com",
             image: "old_image.jpg",
+            set: jest.fn(),
             save: jest.fn(),
             toObject: jest.fn().mockReturnValue({ name: "Updated Name" })
         };

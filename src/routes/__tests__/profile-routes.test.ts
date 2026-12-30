@@ -14,6 +14,8 @@ jest.mock("../../controllers/profile-controllers", () => ({
   emailUpdate: jest.fn(),
   passwordUpdate: jest.fn(),
   profileUpdate: jest.fn(),
+  getOwnData: jest.fn(),
+  deleteOwnAccount: jest.fn(),
 }));
 
 const profileRoutes = require("../profile-routes");
@@ -42,6 +44,12 @@ describe("profile-routes", () => {
     it("has PATCH /update-password route", () => {
       const routes = getRoutes();
       expect(routes).toContainEqual({ path: "/update-password", methods: ["patch"] });
+    });
+
+    it("lets somebody take their data along, and leave", () => {
+      const routes = getRoutes();
+      expect(routes).toContainEqual({ path: "/export", methods: ["get"] });
+      expect(routes).toContainEqual({ path: "/delete-account", methods: ["post"] });
     });
 
     it("has PATCH /update-profile route", () => {
@@ -116,9 +124,9 @@ describe("profile-routes", () => {
   });
 
   describe("total route count", () => {
-    it("has exactly 5 routes", () => {
+    it("has exactly 7 routes", () => {
       const routeCount = profileRoutes.stack.filter((layer: any) => layer.route).length;
-      expect(routeCount).toBe(5);
+      expect(routeCount).toBe(7);
     });
   });
 });

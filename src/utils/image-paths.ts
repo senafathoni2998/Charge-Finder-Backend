@@ -55,6 +55,19 @@ const deletePublicImageFile = async (imagePath: string) => {
   }
 };
 
+/** A photo as a data URL, or null when it is not there (any more). */
+const readPublicImage = async (imagePath: string) => {
+  if (!isImagePublicPath(imagePath)) return null;
+  try {
+    const type = path.extname(imagePath).slice(1).replace(/^jpg$/, "jpeg");
+    const content = await fs.readFile(resolvePublicImagePath(imagePath));
+    return `data:image/${type};base64,${content.toString("base64")}`;
+  } catch (err) {
+    logger.warn({ err }, "Reading a photo failed");
+    return null;
+  }
+};
+
 export {
   IMAGE_UPLOAD_ROOT,
   IMAGE_PUBLIC_ROOT,
@@ -62,4 +75,5 @@ export {
   getPublicImagePathFromFile,
   deleteImageFile,
   deletePublicImageFile,
+  readPublicImage,
 };

@@ -41,6 +41,18 @@ it("does not write down where somebody is", async () => {
   expect(logged.url).toBe("/api/stations?lat=*&lng=*&radiusKm=25");
 });
 
+// With these somebody else could finish signing in.
+it("does not write down what Google sends back with somebody", async () => {
+  const { logged } = await ask("/api/auth/google/callback?state=abc&code=4%2Fxyz&scope=email");
+  expect(logged.url).toBe("/api/auth/google/callback?state=*&code=*&scope=email");
+});
+
+// Whoever signs in from the map comes back to that place, and the address says where it is.
+it("does not write down where somebody was going when they signed in", async () => {
+  const { logged } = await ask("/api/auth/google?next=%2F%3Fmap%3D15%2F-6.2088%2F106.8456");
+  expect(logged.url).toBe("/api/auth/google?next=*");
+});
+
 it("keeps the id that a proxy has given a request", async () => {
   const { id, logged } = await ask("/api/stations", { "X-Request-Id": "9f1c-22:a_b.c" });
   expect(id).toBe("9f1c-22:a_b.c");

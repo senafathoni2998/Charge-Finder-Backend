@@ -29,7 +29,9 @@ jest.mock("../../controllers/auth-controllers", () => ({
 }));
 
 jest.mock("../../controllers/profile-controllers", () => ({
+  deleteOwnAccount: (req: Request, res: Response) => mockAnswer(req, res),
   emailUpdate: (req: Request, res: Response) => mockAnswer(req, res),
+  getOwnData: (_req: Request, res: Response) => res.sendStatus(200),
   getChargingHistory: jest.fn(),
   getProfile: jest.fn(),
   passwordUpdate: (req: Request, res: Response) => mockAnswer(req, res),
@@ -101,7 +103,7 @@ type Sender = {
 const send = async (
   method: string,
   path: string,
-  body: object,
+  body: object | undefined,
   { from, visitor, signedInAs, passwordStamp }: Sender,
 ) => {
   const { port } = server.address() as AddressInfo;
@@ -423,5 +425,28 @@ describe("changing a password", () => {
     expect(await changeEmail({ ...right, currentPassword: { $ne: "" } })).toBe(422);
     for (let i = 5; i <= LIMIT; i += 1) await changeEmail(right);
     expect(await change("account-3", 1)).toBe(429);
+  });
+
+  it("shares its count with deleting the account", async () => {
+    const leave = (body: object) =>
+      send("POST", "/api/profile/delete-account", body, { from: HOME, signedInAs: "account-4" });
+    const right = { currentPassword: PASSWORD };
+    expect(await leave(right)).toBe(200);
+    expect(await leave({ email: "rina@example.com" })).toBe(200);
+    expect(await leave({ email: { $ne: "" } })).toBe(422);
+    expect(await leave({ currentPassword: { $ne: "" } })).toBe(422);
+    for (let i = 5; i <= LIMIT; i += 1) await leave(right);
+    expect(await change("account-4", 1)).toBe(429);
+  });
+});
+
+// It reads everything there is about somebody.
+describe("taking a copy of your data", () => {
+  it("is for a few times, counted by account", async () => {
+    const copy = (signedInAs: string) =>
+      send("GET", "/api/profile/export", undefined, { from: HOME, signedInAs });
+    for (let i = 1; i <= LIMIT; i += 1) expect(await copy("account-5")).toBe(200);
+    expect(await copy("account-5")).toBe(429);
+    expect(await copy("account-6")).toBe(200);
   });
 });

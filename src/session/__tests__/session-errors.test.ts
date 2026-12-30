@@ -65,7 +65,7 @@ beforeAll(async () => {
   const app = express();
   app.use(sessionMiddleware);
   app.get("/sign-in", (req, res) => {
-    req.session.user = { id: "1", username: "Budi", role: "user" };
+    req.session.user = { id: "1", role: "user" };
     res.json({});
   });
   app.get("/sign-out", (req, res) => {

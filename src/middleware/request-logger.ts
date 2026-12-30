@@ -5,8 +5,13 @@ import { logger } from "../logger";
 
 const REQUEST_ID = /^[\w.:-]{1,100}$/;
 
-/** Together with the address of the person, a log of these is a log of where they were. */
-const withoutPlace = (url: string) => url.replace(/([?&](?:lat|lng)=)[^&]*/g, "$1*");
+/**
+ * Together with the address of the person, a log of places is a log of where they were.
+ * That goes for the page they came from as well, as the map has its place in its address.
+ * What Google sends back with somebody is nobody's business either.
+ */
+const withoutSecrets = (url: string) =>
+  url.replace(/([?&](?:lat|lng|next|code|state)=)[^&]*/g, "$1*");
 
 /**
  * Per-request structured logging with a correlation id.
@@ -61,7 +66,7 @@ export const requestLogger = pinoHttp({
     req: (req) => ({
       id: req.id,
       method: req.method,
-      url: withoutPlace(req.url),
+      url: withoutSecrets(req.url),
     }),
     res: (res) => ({ statusCode: res.statusCode }),
   },
