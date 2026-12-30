@@ -169,7 +169,8 @@ const readDirections = (answer: Answer, language: Language): Directions | null =
  */
 export const findDirections = async (
   { from, to, heading, language }: Way,
-  leaves?: AbortSignal
+  leaves?: AbortSignal,
+  isGuest = false
 ): Promise<Directions | "none" | "far" | null> => {
   if (!config.directions.url) return null;
   const isDriving = heading !== undefined;
@@ -191,7 +192,7 @@ export const findDirections = async (
   ]);
   let reason: unknown = "too many waiting";
   try {
-    if (await mayAskRouteServer(inTime)) {
+    if (await mayAskRouteServer(inTime, isGuest)) {
       const res = await fetch(`${config.directions.url}/route`, {
         method: "POST",
         headers: {

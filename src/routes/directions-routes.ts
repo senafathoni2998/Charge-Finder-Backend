@@ -16,7 +16,8 @@ const place = (name: string) => [
 router.post(
   "/",
   // Everybody shares fifty in five minutes, so nobody may take most of them. A car that
-  // keeps leaving its way asks for four.
+  // keeps leaving its way asks for four. While Redis is away nobody is counted here, but
+  // route-quota.ts still counts the fifty.
   createRateLimitMiddleware({
     keyPrefix: "directions",
     max: 10,

@@ -104,8 +104,11 @@ beforeEach(() => {
   findDirections = require("../directions").findDirections;
 });
 
-const ask = (over: Partial<Parameters<typeof findDirections>[0]> = {}, leaves?: AbortSignal) =>
-  findDirections({ from: MONAS, to: BLOK_M, language: "id", ...over }, leaves);
+const ask = (
+  over: Partial<Parameters<typeof findDirections>[0]> = {},
+  leaves?: AbortSignal,
+  isGuest?: boolean
+) => findDirections({ from: MONAS, to: BLOK_M, language: "id", ...over }, leaves, isGuest);
 
 it("reads what the way is: how far, how long, the line, and every step", async () => {
   expect(await ask()).toEqual({
@@ -261,4 +264,11 @@ it("shares its fifty questions in five minutes with the trip planner", async () 
   for (let i = 0; i < 7; i += 1) await ask({ heading: i });
   expect(asked).toHaveLength(5);
   expect(await mayAskRouteServer()).toBe(false);
+});
+
+it("asks less for guests than for people with an account", async () => {
+  for (let i = 0; i < 32; i += 1) await ask({ heading: i }, undefined, true);
+  expect(asked).toHaveLength(30);
+  await ask({ heading: 40 });
+  expect(asked).toHaveLength(31);
 });

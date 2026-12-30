@@ -17,10 +17,15 @@ const WAY = { km: 10.8, minutes: 31, toll: false, ferry: false, line: "abc", ste
 const MONAS = { lat: -6.1754, lng: 106.8272 };
 const BLOK_M = { lat: -6.2443, lng: 106.7981 };
 
+let user: { id: string } | undefined;
 let server: http.Server;
 beforeAll(async () => {
   const app = express();
   app.use(express.json());
+  app.use((req, _res, next) => {
+    if (user) Object.assign(req, { session: { user } });
+    next();
+  });
   app.use("/api/directions", require("../directions-routes"));
   app.use(require("../../middleware/error-handler").errorHandler);
   server = http.createServer(app);
@@ -33,6 +38,7 @@ afterAll(() => {
 });
 
 beforeEach(() => {
+  user = undefined;
   mockLimiter.counts.clear();
   mockFind.mockReset().mockResolvedValue(WAY);
 });
@@ -100,6 +106,14 @@ it.each([
 ])("says why there is no way: %s", async (found, status, message) => {
   mockFind.mockResolvedValue(found);
   expect(await ask({ from: MONAS, to: BLOK_M })).toEqual({ status, body: { message } });
+});
+
+// Guests may not use up what the trip planner needs: route-quota.ts.
+it("says whether it is for a guest", async () => {
+  await ask({ from: MONAS, to: BLOK_M });
+  user = { id: "64b000000000000000000001" };
+  await ask({ from: MONAS, to: BLOK_M });
+  expect(mockFind.mock.calls.map(([, , isGuest]) => isGuest)).toEqual([true, false]);
 });
 
 // Everybody shares fifty in five minutes.

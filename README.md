@@ -223,7 +223,7 @@ node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 |---|---|---|---|
 | `DIRECTIONS_URL` | No | A server with [Valhalla](https://valhalla.github.io/valhalla/), up to the part before `/route`. Without it the app shows no way of its own, only a link to Google Maps | (empty) |
 
-> `https://valhalla1.openstreetmap.de` belongs to the same people as the server for distances, and has the same conditions: both share the ten questions a minute. A car that leaves its way asks again, at most four times in five minutes. Where somebody is and wants to go is sent to that server, without who is asking, and is not stored here for longer than ten minutes.
+> `https://valhalla1.openstreetmap.de` belongs to the same people as the server for distances, and has the same conditions: both share the ten questions a minute, or fifty in five minutes. The last twenty of those are for people with an account, so that guests who ask for directions leave some for the trip planner. A car that leaves its way asks again, at most four times in five minutes. Where somebody is and wants to go is sent to that server, without who is asking, and is not stored here for longer than ten minutes.
 
 **Forgotten passwords** (an email with a link; without all three, nobody can ask for one)
 

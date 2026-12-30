@@ -41,7 +41,8 @@ export const getDirections = asyncHandler(async (req: Request, res: Response) =>
       ...(heading !== undefined && { heading: Math.round(heading) % 360 }),
       language: languageOf(req),
     },
-    leavingOf(res)
+    leavingOf(res),
+    !req.session?.user
   );
   if (found === "none") {
     throw new HttpError("There is no road or ferry between these places.", 404);
