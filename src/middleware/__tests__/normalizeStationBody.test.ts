@@ -16,7 +16,6 @@ describe("normalizeStationBody", () => {
       ]),
       pricing: JSON.stringify({ currency: "IDR", perKwh: 2700 }),
       amenities: JSON.stringify(["Restroom", "Wi-Fi"]),
-      photos: JSON.stringify([{ label: "Bay", gradient: "linear-gradient(...)" }]),
     });
 
     expect(req.body.connectors).toEqual([
@@ -24,9 +23,6 @@ describe("normalizeStationBody", () => {
     ]);
     expect(req.body.pricing).toEqual({ currency: "IDR", perKwh: 2700 });
     expect(req.body.amenities).toEqual(["Restroom", "Wi-Fi"]);
-    expect(req.body.photos).toEqual([
-      { label: "Bay", gradient: "linear-gradient(...)" },
-    ]);
     expect(next).toHaveBeenCalledTimes(1);
   });
 
@@ -34,15 +30,6 @@ describe("normalizeStationBody", () => {
     const { req } = run({ lat: "-6.2", lng: "106.8167" });
     expect(req.body.lat).toBe(-6.2);
     expect(req.body.lng).toBe(106.8167);
-  });
-
-  it("coerces removeFeaturedImage string to boolean", () => {
-    expect(run({ removeFeaturedImage: "true" }).req.body.removeFeaturedImage).toBe(
-      true
-    );
-    expect(run({ removeFeaturedImage: "false" }).req.body.removeFeaturedImage).toBe(
-      false
-    );
   });
 
   it("is a no-op for an already-parsed JSON body", () => {

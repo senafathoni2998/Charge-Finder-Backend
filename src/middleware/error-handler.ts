@@ -35,8 +35,8 @@ export const errorHandler = (
   }
 
   // A photo is stored before anything has looked at the rest of the request.
-  if (req.file) {
-    void deleteImageFile(req.file.path);
+  for (const file of [req.file, ...Object.values(req.files ?? {}).flat()]) {
+    if (file) void deleteImageFile(file.path);
   }
 
   let status = 500;

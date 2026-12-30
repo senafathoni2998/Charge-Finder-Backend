@@ -29,6 +29,8 @@ const load = async () =>
     trustScore: 1,
     trustSampleCount: 1,
     reportedBroken: 1,
+    // Lists only show the first one.
+    pictures: { $slice: 1 },
   }).lean();
 
 // Together they are about a megabyte, and only an import changes them without this server

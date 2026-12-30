@@ -1,6 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
-import Station, { SAMPLE_STATIONS, toGeoPoint } from "../models/station";
+import Station, {
+  SAMPLE_STATIONS,
+  toGeoPoint,
+  type StationPicture,
+} from "../models/station";
 import { tellApart, type RealStation } from "./open-charge-map";
+import { deletePictureFiles } from "./station-pictures";
 
 // Also those that are gone.
 const EVERY_REAL_STATION = { "source.id": { $exists: true } };
@@ -123,6 +128,13 @@ export const importRealStations = async (
  */
 export const removeRealStations = async ({ write }: { write: boolean }) => {
   const removed = await Station.countDocuments(EVERY_REAL_STATION);
-  if (write) await Station.deleteMany(EVERY_REAL_STATION);
+  if (write) {
+    const withPictures = await Station.find(
+      { ...EVERY_REAL_STATION, "pictures.0": { $exists: true } },
+      { pictures: 1 }
+    ).lean<{ pictures: StationPicture[] }[]>();
+    await Station.deleteMany(EVERY_REAL_STATION);
+    await deletePictureFiles(withPictures.flatMap(({ pictures }) => pictures));
+  }
   return { removed };
 };

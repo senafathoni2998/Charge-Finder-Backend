@@ -13,7 +13,7 @@ jest.mock("../../middleware/authMiddleware", () => ({
   authMiddleware: jest.fn(),
 }));
 jest.mock("../../middleware/fileUpload", () => ({
-  fileUpload: { single: () => jest.fn() },
+  fileUpload: { single: () => jest.fn(), fields: () => jest.fn() },
 }));
 jest.mock("../../middleware/rateLimit", () => ({
   createRateLimitMiddleware: () => jest.fn(),

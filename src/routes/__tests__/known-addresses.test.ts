@@ -4,7 +4,7 @@ import type { Router } from "express";
 
 jest.mock("../../session/redis", () => ({ limiterClient: { isReady: false } }));
 jest.mock("../../middleware/fileUpload", () => ({
-  fileUpload: { single: () => jest.fn() },
+  fileUpload: { single: () => jest.fn(), fields: () => jest.fn() },
 }));
 
 import { API_ADDRESSES } from "../../middleware/rateLimit";

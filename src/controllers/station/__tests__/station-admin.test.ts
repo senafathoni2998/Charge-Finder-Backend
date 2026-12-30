@@ -101,7 +101,7 @@ describe("station-admin controllers", () => {
       expect(StationMock).toHaveBeenCalledWith(
         expect.objectContaining({
           name: "Station One",
-          photos: [],
+          pictures: [],
           amenities: [],
         })
       );

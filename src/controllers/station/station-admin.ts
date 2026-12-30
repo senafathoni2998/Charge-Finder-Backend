@@ -12,10 +12,8 @@ import { tellWatchers } from "../../services/push/station-watch";
 import { forgetRealStations } from "../../services/real-stations";
 import { invalidateStation } from "../../services/station-cache";
 import { isDuplicateKeyError } from "../../utils/duplicate-key";
-import {
-  deletePublicImageFile,
-  getPublicImagePathFromFile,
-} from "../../utils/image-paths";
+import { deletePictureFiles } from "../../services/station-pictures";
+import { uploadedPicture } from "./station-pictures";
 
 const saveError = (err: unknown, failure: string) =>
   isDuplicateKeyError(err)
@@ -30,7 +28,8 @@ const saveError = (err: unknown, failure: string) =>
  * 
  * @purpose Admin endpoint to add new charging stations to the network
  * @validates Validates all station details including connectors, pricing, and location
- * @body name, lat, lng, address, connectors, status, lastUpdatedISO, photos, pricing, amenities, notes
+ * @body name, lat, lng, address, connectors, status, lastUpdatedISO, pricing, amenities, notes
+ * @file picture and thumb (optional), its first photo in two sizes
  * @returns JSON response with created station details
  */
 const addStation = async (req: Request, res: Response, next: NextFunction) => {
@@ -49,11 +48,17 @@ const addStation = async (req: Request, res: Response, next: NextFunction) => {
     connectors,
     status,
     lastUpdatedISO,
-    photos = [],
     pricing,
     amenities = [],
     notes,
   } = req.body;
+
+  let picture;
+  try {
+    picture = uploadedPicture(req);
+  } catch (err) {
+    return next(err);
+  }
 
   const newStation = new Station({
     name,
@@ -63,10 +68,7 @@ const addStation = async (req: Request, res: Response, next: NextFunction) => {
     connectors,
     status,
     lastUpdatedISO,
-    photos,
-    // Set from the uploaded multipart file when present (utils/image-paths gives
-    // the public path); omitted otherwise so gradient photos remain the fallback.
-    ...(req.file ? { featuredImage: getPublicImagePathFromFile(req.file) } : {}),
+    pictures: picture ? [picture] : [],
     pricing,
     amenities,
     notes,
@@ -95,7 +97,7 @@ const refuseReal = (station: { source?: unknown }) => {
   }
 };
 
-/** Changes what the request names, and answers the station with the photo it had. */
+/** Changes what the request names, and answers the station. */
 const changeStation = async (req: Request, session: ClientSession) => {
   const {
     stationId,
@@ -106,11 +108,9 @@ const changeStation = async (req: Request, session: ClientSession) => {
     connectors,
     status,
     lastUpdatedISO,
-    photos,
     pricing,
     amenities,
     notes,
-    removeFeaturedImage,
   } = req.body;
 
   const station = await Station.findById(stationId).session(session);
@@ -118,13 +118,6 @@ const changeStation = async (req: Request, session: ClientSession) => {
     throw new HttpError("Station not found.", 404);
   }
   refuseReal(station);
-
-  const previousImagePath = station.featuredImage;
-  if (req.file) {
-    station.featuredImage = getPublicImagePathFromFile(req.file);
-  } else if (removeFeaturedImage === true) {
-    station.featuredImage = null;
-  }
 
   if (typeof name === "string") {
     station.name = name;
@@ -168,10 +161,6 @@ const changeStation = async (req: Request, session: ClientSession) => {
     station.lastUpdatedISO = lastUpdatedISO;
   }
 
-  if (Array.isArray(photos)) {
-    station.set("photos", photos);
-  }
-
   // A price that is left out stays, and null takes it away.
   if (pricing) {
     const merged = { ...station.toObject().pricing, ...pricing };
@@ -189,7 +178,7 @@ const changeStation = async (req: Request, session: ClientSession) => {
   }
 
   await station.save({ session });
-  return { station, previousImagePath };
+  return station;
 };
 
 /**
@@ -197,7 +186,7 @@ const changeStation = async (req: Request, session: ClientSession) => {
  * 
  * @purpose Admin endpoint to modify station details, availability, pricing, etc.
  * @validates Validates input and checks station exists
- * @body stationId, name, lat, lng, address, connectors, status, lastUpdatedISO, photos, pricing, amenities, notes (all optional except stationId)
+ * @body stationId, name, lat, lng, address, connectors, status, lastUpdatedISO, pricing, amenities, notes (all optional except stationId)
  * @returns JSON response with updated station details
  * @note All fields are optional except stationId - only provided fields are updated
  */
@@ -213,18 +202,13 @@ const updateStation = async (
     );
   }
 
-  let changed: Awaited<ReturnType<typeof changeStation>>;
+  let station: Awaited<ReturnType<typeof changeStation>>;
   try {
-    changed = await mongoose.connection.transaction((session) =>
+    station = await mongoose.connection.transaction((session) =>
       changeStation(req, session)
     );
   } catch (err) {
     return next(saveError(err, "Updating station failed, please try again."));
-  }
-
-  const { station, previousImagePath } = changed;
-  if (previousImagePath && previousImagePath !== station.featuredImage) {
-    await deletePublicImageFile(previousImagePath);
   }
 
   await invalidateStation(station.id);
@@ -273,7 +257,7 @@ const deleteStation = async (
     return next(new HttpError("Station not found.", 404));
   }
 
-  const featuredImagePath = station.featuredImage;
+  const { pictures } = station;
 
   let due;
   try {
@@ -312,9 +296,7 @@ const deleteStation = async (
     return next(toHttpError(err, "Deleting station failed, please try again."));
   }
 
-  if (featuredImagePath) {
-    await deletePublicImageFile(featuredImagePath);
-  }
+  await deletePictureFiles(pictures);
 
   await invalidateStation(stationId);
   for (const payment of due) await payBack(payment);

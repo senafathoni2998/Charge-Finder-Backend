@@ -68,7 +68,6 @@ it("changes what the request names", async () => {
     address: "Jl. Baru 2",
     status: "BUSY",
     lastUpdatedISO: "2026-12-27T00:00:00.000Z",
-    photos: [{ label: "Front", gradient: "linear-gradient(#fff,#000)" }],
     amenities: ["Cafe"],
     notes: "Behind the mosque",
   };
