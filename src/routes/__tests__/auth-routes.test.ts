@@ -154,9 +154,9 @@ describe("auth-routes", () => {
   });
 
   describe("total route count", () => {
-    it("has exactly 7 routes", () => {
+    it("has exactly 10 routes", () => {
       const routeCount = authRoutes.stack.filter((layer: any) => layer.route).length;
-      expect(routeCount).toBe(7);
+      expect(routeCount).toBe(10);
     });
   });
 });

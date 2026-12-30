@@ -61,7 +61,10 @@ router.get("/export", copyRateLimit, profileControllers.getOwnData);
 router.post(
   "/delete-account",
   passwordRateLimit,
-  [check("currentPassword").isString().notEmpty()],
+  [
+    check("currentPassword").optional().isString().notEmpty(),
+    check("email").optional().isString().notEmpty(),
+  ],
   profileControllers.deleteOwnAccount
 );
 

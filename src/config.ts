@@ -26,6 +26,12 @@ const optionalUrl = z.preprocess(
   z.url({ protocol: /^https?$/ }).optional(),
 );
 
+/** Something that pretends to be a service of others, for trying things out. */
+const onThisComputer = optionalUrl.refine(
+  (url) => !url || ["localhost", "127.0.0.1"].includes(new URL(url).hostname),
+  "can only be on this computer",
+);
+
 const envSchema = z.object({
   NODE_ENV: z.string().optional(),
   PORT: positiveInt(5000),
@@ -77,13 +83,18 @@ const envSchema = z.object({
   EMAIL_FROM: z.string().optional(),
   EMAIL_API_URL: z.string().optional(),
 
+  // Signing in with Google
+  GOOGLE_CLIENT_ID: z.string().optional(),
+  GOOGLE_CLIENT_SECRET: z.string().optional(),
+  // Where this server is reached from outside, for Google to send people back to
+  API_URL: optionalUrl,
+  // For trying it out without Google, with something that pretends on this computer.
+  GOOGLE_URL: onThisComputer,
+
   // Payments, only in the test mode of Midtrans
   MIDTRANS_SERVER_KEY: z.string().optional(),
   // For trying it out without them, with something that pretends on this computer.
-  MIDTRANS_URL: optionalUrl.refine(
-    (url) => !url || ["localhost", "127.0.0.1"].includes(new URL(url).hostname),
-    "can only be on this computer",
-  ),
+  MIDTRANS_URL: onThisComputer,
 
   // Notifications in the browser: 32 bytes as base64url, see the README for how to make one
   VAPID_PRIVATE_KEY: z.preprocess(
@@ -103,7 +114,13 @@ const envSchema = z.object({
 }).refine((env) => !env.VAPID_PRIVATE_KEY || env.APP_URL, {
   path: ["APP_URL"],
   message: "is required with VAPID_PRIVATE_KEY, to say who sends the notifications",
-});
+}).refine(
+  (env) => !env.GOOGLE_CLIENT_ID || (env.GOOGLE_CLIENT_SECRET && env.APP_URL && env.API_URL),
+  {
+    path: ["GOOGLE_CLIENT_ID"],
+    message: "needs GOOGLE_CLIENT_SECRET, APP_URL and API_URL as well",
+  },
+);
 
 const parsed = envSchema.safeParse(envSource);
 if (!parsed.success) {
@@ -167,6 +184,18 @@ export const config = {
     url: env.EMAIL_API_URL || "https://api.resend.com/emails",
     key: env.EMAIL_API_KEY,
     from: env.EMAIL_FROM,
+  },
+
+  apiUrl: env.API_URL,
+  google: {
+    id: env.GOOGLE_CLIENT_ID || undefined,
+    secret: env.GOOGLE_CLIENT_SECRET || undefined,
+    signInUrl: env.GOOGLE_URL
+      ? `${env.GOOGLE_URL}/auth`
+      : "https://accounts.google.com/o/oauth2/v2/auth",
+    tokenUrl: env.GOOGLE_URL
+      ? `${env.GOOGLE_URL}/token`
+      : "https://oauth2.googleapis.com/token",
   },
 
   // There is no setting for the real thing. A real key is refused at these addresses.

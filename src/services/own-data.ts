@@ -43,6 +43,8 @@ type Account = {
   region?: string | null;
   role?: string | null;
   image?: string | null;
+  googleId?: string | null;
+  emailProvenAt?: Date | null;
 };
 
 /** Everything that the app keeps about somebody, for them to take along. */
@@ -75,6 +77,8 @@ export const collectOwnData = async (account: Account) => {
       region: account.region ?? "",
       role: account.role ?? "user",
       createdAt: account._id.getTimestamp(),
+      emailProvenAt: account.emailProvenAt ?? null,
+      googleId: account.googleId ?? null,
       // In the file itself. A link would stop working when the account goes.
       photo: account.image ? await readPublicImage(account.image) : null,
     },

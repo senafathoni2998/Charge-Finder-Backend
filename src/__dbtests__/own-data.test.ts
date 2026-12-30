@@ -287,6 +287,8 @@ describe("a copy of your own data", () => {
         region: "Jakarta",
         role: "user",
         createdAt: user._id.getTimestamp().toISOString(),
+        emailProvenAt: null,
+        googleId: null,
         photo: null,
       },
       vehicles: [expect.objectContaining({ name: "Blue car", batteryPercent: 20 })],

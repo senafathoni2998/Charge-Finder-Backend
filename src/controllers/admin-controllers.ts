@@ -205,6 +205,8 @@ const updateUser = async (req: Request<{ userId: string }>, res: Response, next:
     }
 
     user.email = email;
+    // Nobody has shown yet that they read the new one, and Google came with the old one.
+    user.set({ emailProvenAt: undefined, googleId: undefined });
   }
 
   // Update basic fields if provided

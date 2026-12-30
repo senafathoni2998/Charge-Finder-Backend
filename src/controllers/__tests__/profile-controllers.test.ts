@@ -133,13 +133,17 @@ describe("profile-controllers", () => {
 
         const mockUser = { id: "u1", name: "Test" };
         UserMock.findById.mockReturnValue({
-            select: jest.fn().mockResolvedValue(mockUser)
+            select: jest.fn().mockResolvedValue({
+                toJSON: () => ({ ...mockUser, password: "hash" }),
+            }),
         });
 
         await getProfile(req, res as any, next);
 
         expect(res.status).toHaveBeenCalledWith(200);
-        expect(res.json).toHaveBeenCalledWith({ user: mockUser });
+        expect(res.json).toHaveBeenCalledWith({
+            user: { ...mockUser, hasPassword: true, hasGoogle: false },
+        });
     });
   });
 

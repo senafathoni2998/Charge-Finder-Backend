@@ -432,9 +432,10 @@ describe("changing a password", () => {
       send("POST", "/api/profile/delete-account", body, { from: HOME, signedInAs: "account-4" });
     const right = { currentPassword: PASSWORD };
     expect(await leave(right)).toBe(200);
-    expect(await leave({})).toBe(422);
+    expect(await leave({ email: "rina@example.com" })).toBe(200);
+    expect(await leave({ email: { $ne: "" } })).toBe(422);
     expect(await leave({ currentPassword: { $ne: "" } })).toBe(422);
-    for (let i = 4; i <= LIMIT; i += 1) await leave(right);
+    for (let i = 5; i <= LIMIT; i += 1) await leave(right);
     expect(await change("account-4", 1)).toBe(429);
   });
 });

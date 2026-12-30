@@ -196,11 +196,14 @@ export const call = async (
     session?: object;
   },
 ) => {
-  let answer: { status: number; body: any } | null = null;
+  let answer: { status: number; body: any; to?: string } | null = null;
   const res = {
     set: () => res,
     vary: () => res,
     clearCookie: () => res,
+    redirect: (status: number, to: string) => {
+      answer = { status, body: null, to };
+    },
     json: (json: unknown) => {
       answer = { status: 200, body: json };
     },
@@ -218,5 +221,5 @@ export const call = async (
   const req = { user: who, session: session ?? { user: who }, body, params, query, file };
   await handler(req as never, res as never, next as never);
   if (!answer) throw new Error("The controller did not answer.");
-  return answer as { status: number; body: any };
+  return answer as { status: number; body: any; to?: string };
 };

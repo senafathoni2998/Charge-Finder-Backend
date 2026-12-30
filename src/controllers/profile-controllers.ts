@@ -1,4 +1,5 @@
 import type { Request, Response, NextFunction } from "express";
+import mongoose, { type HydratedDocument } from "mongoose";
 import HttpError, { toHttpError } from "../models/http-error";
 
 import User from "../models/user";
@@ -10,6 +11,7 @@ import {
 import { deleteAccount } from "../services/delete-account";
 import { collectOwnData } from "../services/own-data";
 import { forgetDevices } from "../services/push/push";
+import { storedEmail } from "../routes/validators";
 import { DEMO_USER } from "../startup/data/demo-data";
 import { isDuplicateKeyError } from "../utils/duplicate-key";
 import {
@@ -19,6 +21,23 @@ import {
 
 const bcrypt = require("bcryptjs");
 const { validationResult } = require("express-validator");
+
+const NO_PASSWORD = "This account has no password yet.";
+
+/**
+ * Saves what somebody changed with their password. Not when that is not the password any
+ * more: whoever owns the address can have come for the account since we looked at it.
+ */
+const saveIfStillTheirs = async (user: HydratedDocument<unknown>, password: string) => {
+  user.$where = { password };
+  try {
+    await user.save();
+  } catch (err) {
+    throw err instanceof mongoose.Error.DocumentNotFoundError
+      ? new HttpError("Current password is incorrect.", 401)
+      : err;
+  }
+};
 
 /**
  * Retrieves the authenticated user's profile information
@@ -42,10 +61,7 @@ const getProfile = async (req: Request, res: Response, next: NextFunction) => {
   // Initialize variable to hold user data from database
   let user;
   try {
-    // Query MongoDB to find user by their ID
-    // .select("-password") excludes password field from response for security
-    // This ensures password hash is never sent to client
-    user = await User.findById(userId).select("-password");
+    user = await User.findById(userId).select("+googleId");
   } catch (err) {
     // If database query fails, return 500 Internal Server Error
     // This could happen if DB connection is lost or query is malformed
@@ -61,9 +77,12 @@ const getProfile = async (req: Request, res: Response, next: NextFunction) => {
     return next(new HttpError("User not found.", 404));
   }
 
-  // Send successful response with user profile data
-  // Status 200 = OK, user object contains all profile fields except password
-  res.status(200).json({ user });
+  // Neither the password nor the number at Google, but whether there is one. What the app
+  // asks for depends on it.
+  const { password, googleId, ...profile } = user.toJSON();
+  res.status(200).json({
+    user: { ...profile, hasPassword: Boolean(password), hasGoogle: Boolean(googleId) },
+  });
 };
 
 /**
@@ -117,6 +136,10 @@ const passwordUpdate = async (
     return next(new HttpError("User not found.", 404));
   }
 
+  if (!user.password) {
+    return next(new HttpError(NO_PASSWORD, 409));
+  }
+
   // Verify current password is correct before allowing change
   // This is a critical security step - prevents unauthorized password changes
   let isValidPassword: boolean;
@@ -161,19 +184,15 @@ const passwordUpdate = async (
 
   // Update user's password field with the new hashed password
   // We replace the old hash with the new hash
+  const provenWith = user.password;
   user.password = hashedNewPassword;
   user.passwordChangedAt = new Date();
 
   try {
-    // Save updated user document to MongoDB
-    // This persists the password change to the database
-    await user.save();
+    await saveIfStillTheirs(user, provenWith);
   } catch (err) {
-    // If database save fails, return 500 error
     // The password hasn't been changed in this case
-    return next(
-      new HttpError("Password update failed, please try again.", 500, err)
-    );
+    return next(toHttpError(err, "Password update failed, please try again."));
   }
 
   // Every session of this account just stopped counting, this one included.
@@ -216,6 +235,9 @@ const emailUpdate = async (
     if (!user) {
       throw new HttpError("User not found.", 404);
     }
+    if (!user.password) {
+      throw new HttpError(NO_PASSWORD, 409);
+    }
     if (!(await bcrypt.compare(currentPassword, user.password))) {
       throw new HttpError("Current password is incorrect.", 401);
     }
@@ -223,7 +245,9 @@ const emailUpdate = async (
       throw new HttpError("The example account keeps its address.", 403);
     }
     user.email = email;
-    await user.save();
+    // Nobody has shown yet that they read the new one, and Google came with the old one.
+    user.set({ emailProvenAt: undefined, googleId: undefined });
+    await saveIfStillTheirs(user, user.password);
   } catch (err) {
     return next(
       isDuplicateKeyError(err)
@@ -345,7 +369,7 @@ const getOwnData = async (req: Request, res: Response, next: NextFunction) => {
   }
 
   try {
-    const user = await User.findById(userId).lean();
+    const user = await User.findById(userId).select("+googleId +emailProvenAt").lean();
     if (!user) {
       throw new HttpError("User not found.", 404);
     }
@@ -361,8 +385,9 @@ const getOwnData = async (req: Request, res: Response, next: NextFunction) => {
  * Deletes the account of whoever asks for it
  *
  * @purpose Endpoint for people to leave, without having to ask an admin
- * @security Needs the current password. A phone that is still signed in is not enough
- * @body currentPassword
+ * @security Needs the current password: a phone that is still signed in is not enough. An
+ *   account without one needs its address instead, so that at least nobody slips
+ * @body currentPassword, or email for an account without a password
  * @cascade What goes and what stays: services/delete-account.ts
  */
 const deleteOwnAccount = async (req: Request, res: Response, next: NextFunction) => {
@@ -381,8 +406,15 @@ const deleteOwnAccount = async (req: Request, res: Response, next: NextFunction)
     if (!user) {
       throw new HttpError("User not found.", 404);
     }
-    if (!(await bcrypt.compare(req.body.currentPassword, user.password))) {
+    const { currentPassword, email } = req.body;
+    if (typeof (user.password ? currentPassword : email) !== "string") {
+      throw new HttpError("Invalid inputs passed, please check your data.", 422);
+    }
+    if (user.password && !(await bcrypt.compare(currentPassword, user.password))) {
       throw new HttpError("Current password is incorrect.", 401);
+    }
+    if (!user.password && (await storedEmail(email.trim())) !== user.email) {
+      throw new HttpError("That is not the address of this account.", 401);
     }
     if (user.role === "admin") {
       throw new HttpError("An admin can only be deleted by another admin.", 409);

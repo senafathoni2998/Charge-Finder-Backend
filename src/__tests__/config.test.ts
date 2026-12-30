@@ -86,3 +86,41 @@ describe("payments", () => {
     expect(() => configWith({ ...KEY, APP_URL: "" })).toThrow("APP_URL");
   });
 });
+
+describe("signing in with Google", () => {
+  const ALL = {
+    GOOGLE_CLIENT_ID: "client.apps.test",
+    GOOGLE_CLIENT_SECRET: "hush",
+    APP_URL: "https://app.test",
+    API_URL: "https://api.test",
+  };
+
+  it("goes to Google itself", () => {
+    expect(configWith(ALL)).toMatchObject({
+      apiUrl: "https://api.test",
+      google: {
+        id: "client.apps.test",
+        secret: "hush",
+        signInUrl: "https://accounts.google.com/o/oauth2/v2/auth",
+        tokenUrl: "https://oauth2.googleapis.com/token",
+      },
+    });
+  });
+
+  it("is off without a client, as in the template", () => {
+    expect(configWith({ GOOGLE_CLIENT_ID: "" }).google.id).toBeUndefined();
+  });
+
+  // The button would be there, and lead nowhere.
+  it.each(["GOOGLE_CLIENT_SECRET", "APP_URL", "API_URL"])("does not start without %s", (name) => {
+    expect(() => configWith({ ...ALL, [name]: "" })).toThrow("GOOGLE_CLIENT_ID");
+  });
+
+  it("only listens to a stand-in on this computer", () => {
+    expect(configWith({ ...ALL, GOOGLE_URL: "http://127.0.0.1:9000" }).google).toMatchObject({
+      signInUrl: "http://127.0.0.1:9000/auth",
+      tokenUrl: "http://127.0.0.1:9000/token",
+    });
+    expect(() => configWith({ ...ALL, GOOGLE_URL: "https://evil.test" })).toThrow("GOOGLE_URL");
+  });
+});

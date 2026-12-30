@@ -236,6 +236,18 @@ node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 
 > The answer is the same whether or not the email went out. When none arrives, look for `Sending an email failed` in the log, which says why.
 
+**Signing in with Google** (a button next to signing in with a password; without all of these there is none)
+
+| Name | Required? | Description | Default |
+|---|---|---|---|
+| `GOOGLE_CLIENT_ID` | For this | Of a client of the kind "Web application" that you make in the [Google Cloud Console](https://console.cloud.google.com/auth/clients). It has to know `<API_URL>/api/auth/google/callback` as a redirect URI. The server does not start when one of the others is missing | — |
+| `GOOGLE_CLIENT_SECRET` | For this | The secret of that client | — |
+| `API_URL` | For this | Where this server is reached from outside, such as `https://api.example.com` | — |
+| `APP_URL` | For this | See above | — |
+| `GOOGLE_URL` | No | Something on this computer that pretends to be Google, for trying it out | — |
+
+> An address belongs to whoever reads its mailbox. When somebody comes back from Google with an address that has an account here already, they get that account, and the password that opened it before stops working unless the address was proven earlier. That only goes for mailboxes that [Google runs itself](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token), at `gmail.com` or for a company. For any other address they are asked to sign in with the password. Set up the email above as well: whoever came in with Google has no password, and can only get one with a link.
+
 **Feature flags & defaults**
 
 | Name | Required? | Description | Default |
@@ -297,7 +309,10 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 | POST | `/api/auth/admin/signup` | admin | Create a new **admin** account (no session/token issued) |
 | POST | `/api/auth/logout` | public | Destroy session and clear the `sid` cookie |
 | POST | `/api/auth/forgot-password` | public | Email a link for a new password to `email`, in `language` (`en` or `id`). 202 whether or not there is such an account; 503 unless email is set up |
-| POST | `/api/auth/reset-password` | public | Set a new `password` with the `token` from that link, and sign in like `/login`. The link works once, for 1 hour, and until the password or the address changes; 422 after that, 403 if the account is suspended. Ends every other session of the account |
+| POST | `/api/auth/reset-password` | public | Set a new `password` with the `token` from that link, and sign in like `/login`. The link works once, for 1 hour, and until the password or the address changes; 422 after that, 403 if the account is suspended. Ends every other session of the account. When Google does not run the mailbox, it ends signing in with Google as well, unless this browser is signed in to the account |
+| GET | `/api/auth/options` | public | Which ways in there are besides a password: `{ google }` |
+| GET | `/api/auth/google` | public | For the browser itself: sends it to Google, to come back to `next` in the app. Leads to `/login?google=…` in the app when that is not possible |
+| GET | `/api/auth/google/callback` | public | Where Google sends the browser back to. Signs in, making an account if there is none, and goes on to `/login/google` in the app |
 | GET | `/api/auth/session` | public | Return `{ user, isLoggedIn }`, and a `message` when the account is suspended; a changed password ends every other session of the account; 503 if the account cannot be checked |
 
 ### Stations — `/api/stations`
@@ -393,13 +408,13 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
-| GET | `/api/profile/` | auth | Current user's profile (password excluded) |
+| GET | `/api/profile/` | auth | Current user's profile, without the password, and whether there is one: `hasPassword`. `hasGoogle` says whether signing in with Google leads to it |
 | GET | `/api/profile/charging-history` | auth | Caller's charging sessions from the last 3 days. With `from` and `to` (ISO times, at most 32 days, `to` not included): the latest 100 that ended in that time, and `total` of all of them: `sessions`, `deliveredKwh`, `amountIdr`, and `unpriced`, the number of sessions from before prices were kept |
 | PATCH | `/api/profile/update-password` | auth | Change password after verifying the current one |
-| PATCH | `/api/profile/update-email` | auth | Change the address to sign in with (`email`, `currentPassword`). Shares its limit with the one above |
+| PATCH | `/api/profile/update-email` | auth | Change the address to sign in with (`email`, `currentPassword`). A Google account with the old address does not lead here any more. Shares its limit with the one above |
 | PATCH | `/api/profile/update-profile` | auth | Update name/region/image (multipart) |
 | GET | `/api/profile/export` | auth | A copy of everything that the app keeps about the caller, as JSON. Without the password and the keys of devices |
-| POST | `/api/profile/delete-account` | auth | Deletes the account (`currentPassword`) and what belongs to it. Reviews and condition reports stay without a name. Not for admins. Shares its limit with changing the password |
+| POST | `/api/profile/delete-account` | auth | Deletes the account (`currentPassword`, or `email` for one without a password) and what belongs to it. Reviews and condition reports stay without a name. Not for admins. Shares its limit with changing the password |
 
 ### Admin — `/api/admin`
 
