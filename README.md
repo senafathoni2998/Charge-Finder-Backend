@@ -217,6 +217,14 @@ node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 
 > `https://routing.openstreetmap.de/routed-car` is free for everybody, under [conditions](https://www.fossgis.de/arbeitsgruppen/osm-server/nutzungsbedingungen/). The app keeps to one question a second and ten a minute, says who is asking (`NOMINATIM_USER_AGENT`), and shows the link to repair the map. **What is left to you: an email address on the page where people can reach you.** Where a trip starts and ends is sent to that server, without who is asking.
 
+**Directions while driving (optional)**
+
+| Name | Required? | Description | Default |
+|---|---|---|---|
+| `DIRECTIONS_URL` | No | A server with [Valhalla](https://valhalla.github.io/valhalla/), up to the part before `/route`. Without it the app shows no way of its own, only a link to Google Maps | (empty) |
+
+> `https://valhalla1.openstreetmap.de` belongs to the same people as the server for distances, and has the same conditions: both share the ten questions a minute. A car that leaves its way asks again, at most four times in five minutes. Where somebody is and wants to go is sent to that server, without who is asking, and is not stored here for longer than ten minutes.
+
 **Forgotten passwords** (an email with a link; without all three, nobody can ask for one)
 
 | Name | Required? | Description | Default |
@@ -346,6 +354,12 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 |---|---|---|---|
 | POST | `/api/places/search` | auth | Places in Indonesia by name (`text`, `language`), at most five |
 | POST | `/api/places/at` | auth | The address of a place (`lat`, `lng`, `language`), or `null` |
+
+### Directions — `/api/directions`
+
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| POST | `/api/directions` | public | How to drive somewhere (`from`, `to`, `heading`, `language`): distance, time, the line, and every step with what to say. 404 when there is no way, 503 when nobody can say |
 
 ### Payments — `/api/payments`
 

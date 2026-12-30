@@ -1,30 +1,18 @@
 import { config } from "../config";
 import { logger } from "../logger";
 import type { LatLng } from "../utils/geo";
-import { createTurns } from "../utils/turns";
+import { mayAskRouteServer } from "./route-quota";
 import { getCachedJson, setCachedJson } from "./station-cache";
 import type { RoadLeg } from "./trip-planner-service";
 
 /**
  * How far it is by road, from a server with OSRM. Only when ROUTING_URL says where one is.
  *
- * The public one is free for everybody, under conditions: one question a second and ten a
- * minute on average for the whole app together, saying who is asking, a link to repair the
- * map, and an address on the page to reach whoever runs it.
- * https://www.fossgis.de/arbeitsgruppen/osm-server/nutzungsbedingungen/
+ * The public one is free for everybody, under conditions: few questions (route-quota.ts),
+ * saying who is asking, a link to repair the map, and an address on the page to reach
+ * whoever runs it.
  */
 const DAY_SECONDS = 24 * 60 * 60;
-// Counted by this process alone. With more than one, each would ask as much.
-const takeTurn = createTurns(1000, 5000);
-const MOST = 50;
-const MOST_WITHIN_MS = 5 * 60_000;
-const askedAt: number[] = [];
-
-const mayAsk = () => {
-  const now = Date.now();
-  while (askedAt.length && askedAt[0] <= now - MOST_WITHIN_MS) askedAt.shift();
-  return askedAt.length < MOST && Boolean(askedAt.push(now));
-};
 
 /** The road past these points, as an encoded polyline, and each part of it. */
 export type Road = { legs: RoadLeg[]; line: string };
@@ -74,7 +62,7 @@ export const findRoad = async (
 
   let reason: unknown = "too many waiting";
   try {
-    if ((await takeTurn(inTime)) && mayAsk()) {
+    if (await mayAskRouteServer(inTime)) {
       const res = await fetch(
         `${config.routing.url}/route/v1/driving/${path}?overview=simplified&geometries=polyline`,
         {

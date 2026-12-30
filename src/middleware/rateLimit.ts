@@ -118,6 +118,7 @@ export const API_ADDRESSES: ReadonlySet<string> = new Set([
   "/api/auth/reset-password",
   "/api/auth/session",
   "/api/auth/signup",
+  "/api/directions",
   "/api/payments/midtrans",
   "/api/places/at",
   "/api/places/search",

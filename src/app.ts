@@ -57,6 +57,7 @@ const stationRoutes = require("./routes/station-routes");
 const reservationRoutes = require("./routes/reservation-routes");
 const tripRoutes = require("./routes/trip-routes");
 const paymentRoutes = require("./routes/payment-routes");
+const directionsRoutes = require("./routes/directions-routes");
 const placeRoutes = require("./routes/place-routes");
 const pushRoutes = require("./routes/push-routes");
 
@@ -217,6 +218,9 @@ app.get("/api/stations/:stationId", optionalAuthMiddleware, getStationById);
 app.get("/api/stations/:stationId/reviews", listStationReviews);
 // And what drivers found there lately.
 app.get("/api/stations/:stationId/check-ins", listStationCheckIns);
+
+// How to get to one (no login required).
+app.use("/api/directions", directionsRoutes);
 
 // Protect everything below
 app.use(authMiddleware);
