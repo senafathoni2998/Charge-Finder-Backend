@@ -10,6 +10,12 @@ const router = express.Router();
 
 const stationControllers = require("../controllers/station-controllers");
 
+/** The same photo in two sizes. */
+const uploadPicture = fileUpload.fields([
+  { name: "picture", maxCount: 1 },
+  { name: "thumb", maxCount: 1 },
+]);
+
 const connectorFields = [
   connectorTypeField("connectors.*.type"),
   numberField("connectors.*.powerKW", 0),
@@ -28,9 +34,9 @@ const optionalPriceFields = [
 router.post(
   "/add-station",
   adminMiddleware,
-  // Accepts the optional feature image as multipart; normalizeStationBody parses
-  // the JSON-encoded structured fields so the validators below run unchanged.
-  fileUpload.single("featuredImage"),
+  // Comes as multipart when there is a photo; normalizeStationBody parses the
+  // JSON-encoded structured fields so the validators below run unchanged.
+  uploadPicture,
   normalizeStationBody,
   [
     check("name").not().isEmpty(),
@@ -41,9 +47,6 @@ router.post(
     ...connectorFields,
     check("status").isIn(["AVAILABLE", "BUSY", "OFFLINE"]),
     check("lastUpdatedISO").not().isEmpty(),
-    check("photos").optional().isArray(),
-    check("photos.*.label").optional().not().isEmpty(),
-    check("photos.*.gradient").optional().not().isEmpty(),
     check("pricing").not().isEmpty(),
     check("pricing.currency").not().isEmpty(),
     // perKwh is the required, always-charged rate and is now the basis of a real
@@ -62,8 +65,6 @@ router.post(
 router.patch(
   "/update-station",
   adminMiddleware,
-  fileUpload.single("featuredImage"),
-  normalizeStationBody,
   [
     idField("stationId"),
     check("name").optional().not().isEmpty(),
@@ -74,9 +75,6 @@ router.patch(
     ...connectorFields,
     check("status").optional().isIn(["AVAILABLE", "BUSY", "OFFLINE"]),
     check("lastUpdatedISO").optional().not().isEmpty(),
-    check("photos").optional().isArray(),
-    check("photos.*.label").optional().not().isEmpty(),
-    check("photos.*.gradient").optional().not().isEmpty(),
     check("pricing").optional().not().isEmpty(),
     check("pricing.currency").optional().not().isEmpty(),
     check("pricing.perKwh").optional().isFloat({ min: 0 }).toFloat(),
@@ -86,18 +84,34 @@ router.patch(
     // skips only undefined, which made a client sending notes:null fail
     // .isString() with an error attributed to no field.
     check("notes").optional({ values: "null" }).isString(),
-    check("removeFeaturedImage").optional().isBoolean(),
   ],
   stationControllers.updateStation
 );
 
-// The only thing to change about a station that is really there.
+// With its photos, the only thing to change about a station that is really there.
 router.patch(
   "/:stationId/closed",
   adminMiddleware,
   [idField("stationId"), check("closed").isBoolean().toBoolean()],
   stationControllers.setStationClosed
 );
+
+// --- Photos, of samples and of real stations ---
+const label = () => check("label").optional().isString().trim().isLength({ max: 60 });
+
+router.post(
+  "/:stationId/pictures",
+  adminMiddleware,
+  uploadPicture,
+  [idField("stationId"), label()],
+  stationControllers.addPicture
+);
+
+router
+  .route("/:stationId/pictures/:pictureId")
+  .all(adminMiddleware, idField("stationId"), idField("pictureId"))
+  .patch(check("first").optional().isBoolean({ strict: true }), label(), stationControllers.changePicture)
+  .delete(stationControllers.deletePicture);
 
 router.post(
   "/request-ticket",

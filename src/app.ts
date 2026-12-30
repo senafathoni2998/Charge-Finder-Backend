@@ -96,7 +96,17 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
-app.use(`/${IMAGE_PUBLIC_ROOT}`, express.static(IMAGE_UPLOAD_ROOT));
+// Every upload has a name of its own, so what is behind an address never changes. Only
+// browsers may keep it: Cloudflare would go on showing a photo that was deleted.
+app.use(
+  `/${IMAGE_PUBLIC_ROOT}`,
+  express.static(IMAGE_UPLOAD_ROOT, {
+    cacheControl: false,
+    setHeaders: (res) => {
+      res.setHeader("Cache-Control", "private, max-age=2592000, immutable");
+    },
+  }),
+);
 
 // Each proxy adds the address it was called from, and the limits count by what this
 // makes of it. One too few and all visitors share one allowance; one too many and

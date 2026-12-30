@@ -33,10 +33,12 @@ const stationsAround = ({ center, radiusKm, plugs }: NearbyCell) =>
       },
     },
     { $limit: MAX_NEARBY_STATIONS },
-    // Only the station page shows the photos, and they are most of a station's size.
+    // Lists only show the first one.
+    { $set: { pictures: { $slice: [{ $ifNull: ["$pictures", []] }, 1] } } },
     // The list does need `notes`: the app finds out from there what is a demo station.
     {
       $project: {
+        // Colours from before there were photos, and most of a station's size.
         photos: 0,
         location: 0,
         reservationSeq: 0,

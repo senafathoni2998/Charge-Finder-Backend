@@ -1,4 +1,4 @@
-import { Schema, model } from "mongoose";
+import { Schema, model, type Types } from "mongoose";
 
 // Nobody tells us which ports of a real station are taken, so those are UNKNOWN or OFFLINE.
 export type Availability = "AVAILABLE" | "BUSY" | "OFFLINE" | "UNKNOWN";
@@ -13,9 +13,14 @@ export type Connector = {
   availablePorts?: number;
 };
 
-export type StationPhoto = {
-  label: string;
-  gradient: string;
+/** A photo of the station itself, that an admin uploaded. Kept in uploads/images. */
+export type StationPicture = {
+  _id: Types.ObjectId;
+  path: string;
+  /** The same one for lists, 240 px. */
+  thumb: string;
+  /** What it shows, such as "Basement B1". */
+  label?: string;
 };
 
 export type StationPricing = {
@@ -62,12 +67,8 @@ export type Station = {
   lastUpdatedISO: string;
   /** When an admin last put it back online. */
   reopenedAt?: Date;
-  photos: StationPhoto[];
-  // Public path of the station's uploaded feature (hero) image, e.g.
-  // "uploads/images/2026/07/<uuid>.png". Optional — falls back to the gradient
-  // `photos` placeholders on the client when absent. Stored/cleaned up with the
-  // same helpers as the user profile image (utils/image-paths.ts).
-  featuredImage?: string | null;
+  /** The first one stands for the station in lists. The page draws something without any. */
+  pictures?: StationPicture[];
   pricing: StationPricing;
   amenities: string[];
   notes?: string;
@@ -99,13 +100,13 @@ const connectorSchema = new Schema(
   { _id: false }
 );
 
-const stationPhotoSchema = new Schema(
-  {
-    label: { type: String, required: true },
-    gradient: { type: String, required: true },
-  },
-  { _id: false }
-);
+// Changed by services/station-pictures.ts. Until December 2026 stations had `photos`, which
+// were only colours. Those are still in the database, and nobody reads them.
+const stationPictureSchema = new Schema({
+  path: { type: String, required: true },
+  thumb: { type: String, required: true },
+  label: { type: String },
+});
 
 const stationPricingSchema = new Schema(
   {
@@ -158,10 +159,7 @@ const stationSchema = new Schema({
   },
   lastUpdatedISO: { type: String, required: true },
   reopenedAt: { type: Date },
-  photos: { type: [stationPhotoSchema], default: [], required: true },
-  // Uploaded feature-image public path (see the Station type). Nullable so the
-  // update controller can clear it; absent on stations that never set one.
-  featuredImage: { type: String, default: undefined },
+  pictures: { type: [stationPictureSchema], default: [] },
   pricing: { type: stationPricingSchema, required: true },
   amenities: { type: [String], default: [], required: true },
   notes: { type: String },

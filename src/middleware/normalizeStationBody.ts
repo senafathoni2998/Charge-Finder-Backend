@@ -1,8 +1,7 @@
 import type { Request, Response, NextFunction } from "express";
 
-// The station create/update endpoints accept BOTH application/json (the classic
-// contract) and multipart/form-data (when a feature image is uploaded). Under
-// multipart, multer only populates text fields as strings, so the structured
+// Adding a station accepts BOTH application/json (the classic contract) and
+// multipart/form-data (when it comes with a photo). Under multipart, multer only populates text fields as strings, so the structured
 // fields arrive JSON-encoded and lat/lng arrive as strings. This middleware
 // normalizes those back to their expected shapes BEFORE express-validator and the
 // controllers run, so both transports flow through identical downstream logic.
@@ -10,9 +9,8 @@ import type { Request, Response, NextFunction } from "express";
 // It is a strict no-op for JSON requests: every branch is guarded on the value
 // still being a string, which it never is once bodyParser.json has parsed the body.
 
-const JSON_FIELDS = ["connectors", "pricing", "amenities", "photos"] as const;
+const JSON_FIELDS = ["connectors", "pricing", "amenities"] as const;
 const NUMBER_FIELDS = ["lat", "lng"] as const;
-const BOOLEAN_FIELDS = ["removeFeaturedImage"] as const;
 
 export const normalizeStationBody = (
   req: Request,
@@ -43,13 +41,6 @@ export const normalizeStationBody = (
       if (Number.isFinite(parsed)) {
         body[field] = parsed;
       }
-    }
-  }
-
-  for (const field of BOOLEAN_FIELDS) {
-    const value = body[field];
-    if (typeof value === "string") {
-      body[field] = value === "true" || value === "1";
     }
   }
 

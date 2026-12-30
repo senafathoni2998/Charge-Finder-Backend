@@ -1,5 +1,8 @@
+import fs from "fs";
 import http from "http";
 import type { AddressInfo } from "net";
+import os from "os";
+import path from "path";
 import type { NextFunction, Request, Response } from "express";
 import mongoose from "mongoose";
 
@@ -31,7 +34,14 @@ jest.mock("../services/account-session", () => ({
 jest.mock("../middleware/fileUpload", () => ({
   fileUpload: {
     single: () => (_req: Request, _res: Response, next: NextFunction) => next(),
+    fields: () => (_req: Request, _res: Response, next: NextFunction) => next(),
   },
+}));
+// The only upload there is, and not in the folder of the project.
+const mockUploads = path.join(os.tmpdir(), `cf-app-test-${process.pid}`);
+jest.mock("../utils/image-paths", () => ({
+  ...jest.requireActual("../utils/image-paths"),
+  IMAGE_UPLOAD_ROOT: mockUploads,
 }));
 jest.mock("../startup/ensure-admin", () => ({ ensureAdminUser: jest.fn() }));
 jest.mock("../startup/ensure-stations", () => ({ ensureStationsSeeded: jest.fn() }));
@@ -188,6 +198,22 @@ describe("the public station pages", () => {
 // Every proxy adds the address it was called from. Believing one too few makes all
 // visitors look like the last proxy, so that they share one allowance. Believing one too
 // many believes whatever the visitor wrote.
+describe("uploaded photos", () => {
+  beforeAll(() => {
+    fs.mkdirSync(mockUploads, { recursive: true });
+    fs.writeFileSync(path.join(mockUploads, "a.jpeg"), "a photo");
+  });
+  afterAll(() => fs.rmSync(mockUploads, { recursive: true }));
+
+  // Cloudflare is in front of the server. It would go on showing one that was deleted.
+  it("may be kept by the browser of whoever saw them, and by nobody in between", async () => {
+    const { port } = servers[0].address() as AddressInfo;
+    const response = await fetch(`http://127.0.0.1:${port}/uploads/images/a.jpeg`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("private, max-age=2592000, immutable");
+  });
+});
+
 describe("behind as many proxies as it was told about", () => {
   it("knows where a visitor comes from", async () => {
     const forwarded = "203.0.113.99, 198.51.100.7, 10.0.0.2";

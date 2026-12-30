@@ -9,7 +9,7 @@ jest.mock("../../middleware/authMiddleware", () => ({
 // fileUpload pulls in `uuid` (ESM-only) which jest can't transform; stub it out.
 jest.mock("../../middleware/fileUpload", () => ({
   fileUpload: {
-    single: jest.fn(() => (req: any, res: any, next: any) => next()),
+    fields: jest.fn(() => (req: any, res: any, next: any) => next()),
   },
 }));
 
@@ -30,6 +30,9 @@ jest.mock("../../controllers/station-controllers", () => ({
   createStationCheckIn: jest.fn(),
   deleteStation: jest.fn(),
   setStationClosed: jest.fn(),
+  addPicture: jest.fn(),
+  changePicture: jest.fn(),
+  deletePicture: jest.fn(),
   getStations: jest.fn(),
   createOrUpdateStationReview: jest.fn(),
   getMyStationReview: jest.fn(),
@@ -201,6 +204,17 @@ describe("station-routes", () => {
       expect(handles).toContain(adminMiddleware);
     });
 
+    // The first of them stores files, before anything has looked at the rest.
+    it("photos are for admins, before anything else happens", () => {
+      const pictureRoutes = stationRoutes.stack.filter((layer: any) =>
+        layer.route?.path.includes("/pictures")
+      );
+      expect(pictureRoutes).toHaveLength(2);
+      for (const layer of pictureRoutes) {
+        expect(layer.route.stack[0].handle).toBe(adminMiddleware);
+      }
+    });
+
     it("user-facing review routes are NOT admin-gated", () => {
       const userReviewRoutes = stationRoutes.stack.filter(
         (layer: any) =>
@@ -286,9 +300,9 @@ describe("station-routes", () => {
   });
 
   describe("total route count", () => {
-    it("has exactly 19 routes", () => {
+    it("has exactly 21 routes", () => {
       const routeCount = stationRoutes.stack.filter((layer: any) => layer.route).length;
-      expect(routeCount).toBe(19);
+      expect(routeCount).toBe(21);
     });
   });
 

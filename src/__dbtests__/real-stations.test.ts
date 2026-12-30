@@ -146,6 +146,7 @@ describe("the list of real stations", () => {
       trustScore: null,
       trustSampleCount: 0,
       reportedBroken: false,
+      pictures: [],
       distanceKm: 2,
       isChargingHere: false,
     });

@@ -45,13 +45,6 @@ export const addDemoStations = async (center: LatLng) => {
               ],
               pricing: { currency: "IDR", perKwh: 2700 },
               amenities: ["Restroom", "Wi-Fi"],
-              photos: [
-                {
-                  label: "Entrance",
-                  gradient:
-                    "linear-gradient(135deg, rgba(124,92,255,0.55), rgba(0,229,255,0.35))",
-                },
-              ],
               notes: "Demo station — shown so you can see each station status.",
               lastUpdatedISO: new Date().toISOString(),
             },
