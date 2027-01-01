@@ -60,6 +60,7 @@ jest.mock("../services/push/station-watch", () => ({ sweepWatches: jest.fn() }))
 jest.mock("../services/vehicle-battery-service", () => ({
   ensureVehicleBatteryDefaults: jest.fn(),
 }));
+jest.mock("../observability/database-ready", () => ({ databaseReady: jest.fn() }));
 
 // The handlers only say that they were reached, and by whom.
 const mockReached = (req: Request, res: Response) =>
@@ -79,6 +80,7 @@ import { sweepCharging } from "../startup/charging-sweep";
 import { sweepPayments } from "../services/payment/payments";
 import { sweepWatches } from "../services/push/station-watch";
 import { refreshStaleTrust } from "../services/station-check-in-service";
+import { databaseReady } from "../observability/database-ready";
 
 const APP = "http://localhost:5173";
 const everyFiveMinutes = jest.fn();
@@ -191,6 +193,24 @@ describe("the public station pages", () => {
     expect(await ask("POST", "/api/directions", { Origin: APP })).toMatchObject({
       status: 200,
       body: { reached: true },
+    });
+  });
+});
+
+// Whoever watches the site from outside looks at this.
+describe("/ready", () => {
+  // Being connected says nothing about whether the database still lets itself be read.
+  beforeAll(() => Object.defineProperty(mongoose.connection, "readyState", { value: 1 }));
+
+  it.each([
+    ["can be read", true, 200, "ready"],
+    ["refuses to be read", false, 503, "not-ready"],
+  ])("when the database %s", async (_what, mongo, status, word) => {
+    (databaseReady as jest.Mock).mockResolvedValue(mongo);
+
+    expect(await ask("GET", "/ready", {})).toEqual({
+      status,
+      body: { status: word, draining: false, mongo, redis: true },
     });
   });
 });

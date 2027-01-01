@@ -299,6 +299,7 @@ Base URL: `http://<host>:<port>`. All application routes are under `/api`; uploa
 | Method | Path | Auth | Description |
 |---|---|---|---|
 | GET | `/health` | public | Liveness probe (no auth, no DB); returns `{ "status": "ok" }` |
+| GET | `/ready` | public | Readiness probe: 200, or 503 while the database cannot be read, Redis is away or this server is shutting down; returns `{ status, draining, mongo, redis }`. Reads a row from the database, at most once a second |
 
 ### Auth — `/api/auth`
 
@@ -512,6 +513,8 @@ DOCKER_IMAGE=<your-image>:<tag> docker compose -f docker-compose.prod.yml up -d
 ```
 
 Uploaded photos live in the volume `uploads` and sessions in `redis-data`, so both survive a new version. `docker compose down -v` deletes them.
+
+Let an uptime monitor watch `/ready`. `/health` stays 200 while the database or Redis is away, because starting the container again would not bring those back. When the login of the database was deleted and is back, do start it again: the connections that it still has go on being refused.
 
 The port only listens on `127.0.0.1`. Something on the same machine has to add HTTPS, because the session cookie is `Secure`, and pass on `X-Forwarded-For` and `X-Forwarded-Proto`. With Caddy this is enough, WebSockets included:
 

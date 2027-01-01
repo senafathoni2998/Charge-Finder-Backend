@@ -42,6 +42,7 @@ import { sweepWatches } from "./services/push/station-watch";
 import { sweepCharging } from "./startup/charging-sweep";
 import { createShutdownHandler } from "./startup/shutdown";
 import { requestLogger } from "./middleware/request-logger";
+import { databaseReady } from "./observability/database-ready";
 import { registerGauge, renderMetrics } from "./observability/metrics";
 import { notFoundHandler, errorHandler } from "./middleware/error-handler";
 import { IMAGE_PUBLIC_ROOT, IMAGE_UPLOAD_ROOT } from "./utils/image-paths";
@@ -166,8 +167,8 @@ app.get("/health", (_req: Request, res: Response) => {
 // from the moment Express was up — before Mongo or Redis connected, and while
 // draining — so a load balancer could not tell booting from healthy from going
 // away.
-app.get("/ready", (_req: Request, res: Response) => {
-  const mongoReady = mongoose.connection.readyState === 1;
+app.get("/ready", async (_req: Request, res: Response) => {
+  const mongoReady = await databaseReady();
   const redisUp = redisReady();
   const ready = mongoReady && redisUp && !isDraining;
 
